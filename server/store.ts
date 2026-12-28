@@ -30,6 +30,12 @@ import {
   INITIAL_MODERATION_REPORTS,
   INITIAL_VERIFICATION_REQUESTS,
 } from '../src/data/adminMockData.ts';
+import {
+  initPostgres,
+  insertAuditToPostgres,
+  isPostgresReady,
+  persistStateToPostgres,
+} from './postgres.ts';
 
 export interface StoredUser {
   id: string;
@@ -154,11 +160,42 @@ function createSeedDatabase(): DatabaseSchema {
 }
 
 let cachedDb: DatabaseSchema | null = null;
+let storageBackend: 'postgres' | 'local-json' = 'local-json';
+let pendingPgWrite: Promise<void> = Promise.resolve();
 
 function ensureDataDir() {
   if (!fs.existsSync(DATA_ROOT)) {
     fs.mkdirSync(DATA_ROOT, { recursive: true });
   }
+}
+
+function hydrateParsedDb(parsed: DatabaseSchema): DatabaseSchema {
+  const now = Date.now();
+  parsed.sessions = (parsed.sessions || []).filter((s) => s.expiresAt > now);
+  if (!parsed.adminAuth?.email) {
+    parsed.adminAuth = { email: (process.env.ADMIN_EMAIL || ADMIN_OPERATOR_EMAIL).toLowerCase() };
+  }
+  return parsed;
+}
+
+export async function initPersistence(): Promise<'postgres' | 'local-json'> {
+  const result = await initPostgres<DatabaseSchema>(() => createSeedDatabase());
+  if (result.connected && result.data) {
+    storageBackend = 'postgres';
+    cachedDb = hydrateParsedDb(result.data);
+    return storageBackend;
+  }
+  storageBackend = 'local-json';
+  loadDb();
+  return storageBackend;
+}
+
+export function getStorageBackend(): 'postgres' | 'local-json' {
+  return isPostgresReady() ? 'postgres' : storageBackend;
+}
+
+export async function flushPendingSave(): Promise<void> {
+  await pendingPgWrite.catch(() => {});
 }
 
 export function loadDb(): DatabaseSchema {
@@ -172,12 +209,7 @@ export function loadDb(): DatabaseSchema {
   try {
     const raw = fs.readFileSync(DB_FILE, 'utf-8');
     const parsed = JSON.parse(raw) as DatabaseSchema;
-    const now = Date.now();
-    parsed.sessions = (parsed.sessions || []).filter((s) => s.expiresAt > now);
-    if (!parsed.adminAuth?.email) {
-      parsed.adminAuth = { email: (process.env.ADMIN_EMAIL || ADMIN_OPERATOR_EMAIL).toLowerCase() };
-    }
-    cachedDb = parsed;
+    cachedDb = hydrateParsedDb(parsed);
     return cachedDb;
   } catch {
     cachedDb = createSeedDatabase();
@@ -187,14 +219,28 @@ export function loadDb(): DatabaseSchema {
 }
 
 export function saveDb(db: DatabaseSchema): void {
-  ensureDataDir();
-  const tempFile = path.resolve(DATA_ROOT, `.tousapp-db.${process.pid}.tmp`);
-  if (!tempFile.startsWith(DATA_ROOT + path.sep)) {
-    throw new Error('Ruta temporal inválida.');
-  }
-  fs.writeFileSync(tempFile, JSON.stringify(db, null, 2), 'utf-8');
-  fs.renameSync(tempFile, DB_FILE);
   cachedDb = db;
+  if (isPostgresReady()) {
+    const snapshot = db;
+    pendingPgWrite = pendingPgWrite
+      .then(() => persistStateToPostgres(snapshot))
+      .catch(() => {
+        console.warn('[postgres] State sync failed — retained in memory.');
+      });
+  }
+  try {
+    ensureDataDir();
+    const tempFile = path.resolve(DATA_ROOT, `.tousapp-db.${process.pid}.tmp`);
+    if (!tempFile.startsWith(DATA_ROOT + path.sep)) {
+      throw new Error('Ruta temporal inválida.');
+    }
+    fs.writeFileSync(tempFile, JSON.stringify(db, null, 2), 'utf-8');
+    fs.renameSync(tempFile, DB_FILE);
+  } catch {
+    if (!isPostgresReady()) {
+      throw new Error('No se pudo persistir el almacenamiento local.');
+    }
+  }
 }
 
 export function hashSecret(secret: string, salt?: string): { salt: string; hash: string } {
@@ -292,17 +338,18 @@ export function appendAudit(
   entity: string,
   detail: string,
 ) {
-  db.auditLog = [
-    {
-      id: `AUD-${Math.floor(520 + Math.random() * 450)}`,
-      timestamp: nowArLabel(),
-      operatorEmail,
-      action,
-      entity,
-      detail,
-    },
-    ...db.auditLog,
-  ];
+  const entry = {
+    id: `AUD-${Math.floor(520 + Math.random() * 450)}`,
+    timestamp: nowArLabel(),
+    operatorEmail,
+    action,
+    entity,
+    detail,
+  };
+  db.auditLog = [entry, ...db.auditLog];
+  if (isPostgresReady()) {
+    insertAuditToPostgres(entry).catch(() => {});
+  }
 }
 
 export function getDbPath(): string {

@@ -16,7 +16,10 @@ import {
   appendAudit,
   createSessionToken,
   findSessionByToken,
+  flushPendingSave,
+  getStorageBackend,
   hashSecret,
+  initPersistence,
   loadDb,
   normalizePhoneServer,
   nowArLabel,
@@ -108,6 +111,8 @@ function getPublicCover(rubro: string): string {
 }
 
 export async function createApp({ serveStatic = true }: { serveStatic?: boolean } = {}) {
+  await initPersistence();
+
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -143,12 +148,30 @@ export async function createApp({ serveStatic = true }: { serveStatic?: boolean 
 
   app.use(express.json({ limit: '6mb' }));
 
+  // Ensure async PostgreSQL writes finish before Vercel freezes the serverless invocation
+  if (process.env.VERCEL) {
+    app.use((req, res, next) => {
+      if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+        const origJson = res.json.bind(res);
+        res.json = (body: unknown) => {
+          flushPendingSave()
+            .catch(() => {})
+            .finally(() => {
+              origJson(body);
+            });
+          return res;
+        };
+      }
+      next();
+    });
+  }
+
   // ==================== HEALTH & BOOTSTRAP ====================
   const healthHandler = (_req: Request, res: Response) => {
     res.json({
       ok: true,
       mode: IS_PROD ? 'production' : 'local',
-      storage: process.env.DATABASE_URL ? 'postgres-configured' : 'local-json',
+      storage: getStorageBackend(),
       domain: process.env.APP_DOMAIN || 'tousapp.com.ar',
       timestamp: new Date().toISOString(),
     });

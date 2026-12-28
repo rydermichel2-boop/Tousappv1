@@ -92,8 +92,169 @@ export interface BootstrapResponse {
   registeredUsers: UserSession[];
 }
 
+interface RawServerMessage {
+  id: string;
+  sender?: string;
+  senderName?: string;
+  text?: string;
+  timestamp?: string;
+}
+
+interface RawServerChat {
+  id: string;
+  businessId?: string;
+  businessName?: string;
+  businessRubro?: string;
+  title?: string;
+  subtitle?: string;
+  lastTimestamp?: string;
+  unread?: number;
+  unreadCount?: number;
+  messages?: RawServerMessage[];
+}
+
+interface RawServerActivity {
+  id: string;
+  kind: 'pedido' | 'turno';
+  businessId: string;
+  businessName: string;
+  title?: string;
+  summary?: string;
+  detail?: string;
+  counterpartyName?: string;
+  amount?: number;
+  totalAmount?: number;
+  status: string;
+  createdAt?: string | number;
+  dateLabel?: string;
+}
+
+function normalizeServerChat(raw: RawServerChat): ChatThread {
+  return {
+    id: raw.id,
+    businessId: raw.businessId || '',
+    businessName: raw.businessName || raw.title || 'Conversación',
+    businessRubro: raw.businessRubro || raw.subtitle || 'Chat',
+    lastTimestamp: raw.lastTimestamp || '',
+    unread: typeof raw.unread === 'number' ? raw.unread : raw.unreadCount || 0,
+    messages: (raw.messages || []).map((m) => ({
+      id: m.id,
+      sender:
+        m.sender === 'me' || m.sender === 'user'
+          ? 'user'
+          : m.sender === 'auto'
+            ? 'auto'
+            : m.sender === 'system'
+              ? 'system'
+              : 'business',
+      senderName: m.senderName || (m.sender === 'me' || m.sender === 'user' ? 'Yo' : raw.title || 'Comercio'),
+      text: m.text || '',
+      timestamp: m.timestamp || '',
+    })),
+  };
+}
+
+function normalizeServerActivity(raw: RawServerActivity): ActivityItem {
+  return {
+    id: raw.id,
+    kind: raw.kind,
+    businessId: raw.businessId,
+    businessName: raw.businessName,
+    title: raw.title || raw.summary || raw.businessName,
+    detail: raw.detail || (raw.counterpartyName ? `Con ${raw.counterpartyName}` : raw.kind),
+    amount: typeof raw.amount === 'number' ? raw.amount : raw.totalAmount || 0,
+    status: raw.status,
+    createdAt: raw.dateLabel || (typeof raw.createdAt === 'string' ? raw.createdAt : 'Hoy'),
+  };
+}
+
+function serializeChatForServer(chat: ChatThread) {
+  const initials = (chat.businessName || 'TA')
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((p) => p[0] || '')
+    .join('')
+    .toUpperCase();
+  return {
+    id: chat.id,
+    title: chat.businessName,
+    subtitle: chat.businessRubro,
+    initials: initials || 'TA',
+    avatarTone: 'from-[#5B3DF5] to-[#A21CAF]',
+    isBusiness: Boolean(chat.businessId),
+    businessId: chat.businessId || undefined,
+    e2eeStatus: 'e2ee',
+    lastTimestamp: chat.lastTimestamp,
+    unreadCount: chat.unread,
+    messages: chat.messages.map((m) => ({
+      id: m.id,
+      sender:
+        m.sender === 'user'
+          ? 'me'
+          : m.sender === 'auto'
+            ? 'auto'
+            : m.sender === 'system'
+              ? 'system'
+              : 'other',
+      senderName: m.senderName,
+      text: m.text,
+      timestamp: m.timestamp,
+    })),
+  };
+}
+
+function serializeActivityForServer(item: ActivityItem) {
+  return {
+    id: item.id,
+    direction: 'compra',
+    kind: item.kind,
+    businessId: item.businessId,
+    businessName: item.businessName,
+    counterpartyName: item.businessName,
+    summary: item.title,
+    totalAmount: item.amount,
+    status: item.status,
+    createdAt: Date.now(),
+    dateLabel: item.createdAt,
+  };
+}
+
 export const mobileApi = {
-  bootstrap: () => request<BootstrapResponse>('/api/bootstrap'),
+  bootstrap: async (): Promise<{
+    ok: boolean;
+    status: number;
+    data: BootstrapResponse;
+    error?: string;
+  }> => {
+    const res = await request<{
+      businesses?: Business[];
+      chats?: RawServerChat[];
+      activity?: RawServerActivity[];
+      favorites?: string[];
+      registeredUsers?: UserSession[];
+    }>('/api/bootstrap');
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        data: { businesses: [], chats: [], activity: [], favorites: [], registeredUsers: [] },
+        error: res.error,
+      };
+    }
+
+    return {
+      ok: true,
+      status: res.status,
+      data: {
+        businesses: res.data.businesses || [],
+        chats: (res.data.chats || []).map(normalizeServerChat),
+        activity: (res.data.activity || []).map(normalizeServerActivity),
+        favorites: res.data.favorites || [],
+        registeredUsers: res.data.registeredUsers || [],
+      },
+    };
+  },
 
   accountStatus: (identifier: string) =>
     request<{ exists?: boolean; needsPasswordSetup?: boolean }>('/api/auth/account-status', {
@@ -161,6 +322,11 @@ export const mobileApi = {
   }) =>
     request<{ ok: boolean }>('/api/workspace/sync', {
       method: 'PUT',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({
+        ...(payload.chats ? { chats: payload.chats.map(serializeChatForServer) } : {}),
+        ...(payload.activity ? { activity: payload.activity.map(serializeActivityForServer) } : {}),
+        ...(payload.favorites ? { favorites: payload.favorites } : {}),
+        ...(payload.businesses ? { businesses: payload.businesses } : {}),
+      }),
     }),
 };
