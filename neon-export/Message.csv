@@ -1,0 +1,8 @@
+id,chatId,senderId,clientTempId,senderRole,text,createdAt
+msg-fg-1,chat-fuego,,seed-msg-fg-1,business,¡Hola! Ya tenemos disponible el tostado fresco de la semana. ¿Te guardamos una bolsa?,2026-12-28T21:51:42.960Z
+msg-fg-2,chat-fuego,,seed-msg-fg-2,auto,"Bolsa Blend de la Casa 250g: $12.900 (Grano, Espresso o Filtro). Retiro en Palermo o Belgrano.",2026-12-28T21:51:42.960Z
+msg-nn-1,chat-navaja,usr-mateo,seed-msg-nn-1,user,"Hola, ¿les quedó turno hoy para corte?",2026-12-28T21:51:42.960Z
+msg-nn-2,chat-navaja,,seed-msg-nn-2,business,"Sí, nos quedó a las 17:30. Podés reservar directo desde la ficha.",2026-12-28T21:51:42.960Z
+msg-ps-1,chat-plomeria,,seed-msg-ps-1,business,Te dejo el presupuesto estimado por el cambio de flexible y revisión bajo mesada.,2026-12-28T21:51:42.960Z
+msg-cr-1,chat-camila,,seed-msg-cr-1,business,¿Nos vemos el viernes en Fuego & Grano?,2026-12-28T21:51:42.960Z
+msg-cr-2,chat-camila,usr-mateo,seed-msg-cr-2,user,¡De una! Tipo 18 paso.,2026-12-28T21:51:42.960Z

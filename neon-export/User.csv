@@ -1,0 +1,3 @@
+id,name,email,emailVerified,phone,image,accountType,role,businessId,createdAt,updatedAt
+usr-mateo,Mateo Álvarez,mateo@ejemplo.com.ar,false,+54 9 11 5520-1984,,Comercio,merchant,biz-fuego-grano,2026-12-28T21:51:42.960Z,2026-12-28T21:51:42.960Z
+usr-admin,Administración tousapp,rydermichel@gmail.com,true,,,Persona,admin,,2026-12-28T21:51:42.960Z,2026-12-28T21:51:42.960Z

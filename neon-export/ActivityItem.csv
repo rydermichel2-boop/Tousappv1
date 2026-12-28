@@ -1,0 +1,5 @@
+id,userId,businessId,direction,kind,summary,totalAmount,depositAmount,status,createdAt,updatedAt
+act-1,usr-mateo,biz-fuego-grano,venta,pedido,1× Bolsa Blend de la Casa 250g (Filtro),12900,0,Pendiente,2026-12-28T21:51:42.960Z,2026-12-28T21:51:42.960Z
+act-2,usr-mateo,biz-navaja-norte,compra,turno,Corte clásico o fade · Hoy 17:30,16000,4000,Aceptado,2026-12-28T21:51:42.960Z,2026-12-28T21:51:42.960Z
+act-3,usr-mateo,biz-obrador-masa,compra,pedido,2× Hogaza de Campo 900g,15800,0,Entregado,2026-12-28T21:51:42.960Z,2026-12-28T21:51:42.960Z
+act-4,usr-mateo,biz-fuego-grano,venta,pedido,1× Combo Desayuno para 2,15400,0,Entregado,2026-12-28T21:51:42.960Z,2026-12-28T21:51:42.960Z

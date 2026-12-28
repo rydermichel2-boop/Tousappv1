@@ -1,0 +1,8 @@
+id,businessId,name,description,priceArs,durationMin,depositAmount,category,featured,createdAt,updatedAt
+srv-fg-1,biz-fuego-grano,Cata guiada de orígenes,Degustación de 4 microlotes latinoamericanos con barista.,18000,60,5000,Experiencias,true,2026-12-28T21:51:42.960Z,2026-12-28T21:51:42.960Z
+srv-nn-1,biz-navaja-norte,Corte clásico o fade,"Asesoramiento, lavado y terminación a navaja.",16000,40,4000,Corte,false,2026-12-28T21:51:42.960Z,2026-12-28T21:51:42.960Z
+srv-nn-2,biz-navaja-norte,Corte + perfilado de barba,Incluye ritual de toalla caliente y bálsamo.,22000,60,5000,Combo,false,2026-12-28T21:51:42.960Z,2026-12-28T21:51:42.960Z
+srv-bc-1,biz-barro-claro,Taller intensivo de torno,Clase inicial de 2 horas con materiales y horneada incluidos.,32000,120,10000,Talleres,false,2026-12-28T21:51:42.960Z,2026-12-28T21:51:42.960Z
+srv-co-1,biz-color-oficio,Pintura ambiente estándar,"Mano de obra para habitación hasta 16m², enduido puntual.",95000,240,20000,Interior,false,2026-12-28T21:51:42.960Z,2026-12-28T21:51:42.960Z
+srv-p24-1,biz-plomeria-24,Visita diagnóstica + reparación menor,"Cambio de flexibles, sopapa o pérdida simple de canilla.",38000,60,10000,Urgencias,false,2026-12-28T21:51:42.960Z,2026-12-28T21:51:42.960Z
+srv-p24-2,biz-plomeria-24,Instalación de termotanque,"Colocación, prueba hidráulica y garantía de 90 días.",82000,150,20000,Instalaciones,false,2026-12-28T21:51:42.960Z,2026-12-28T21:51:42.960Z
