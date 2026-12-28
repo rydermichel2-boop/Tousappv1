@@ -107,7 +107,7 @@ function getPublicCover(rubro: string): string {
   return map[rubro] || map['Cafetería'];
 }
 
-async function startServer() {
+export async function createApp({ serveStatic = true }: { serveStatic?: boolean } = {}) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -1055,6 +1055,10 @@ async function startServer() {
   });
 
   // ==================== VITE DEV / PROD STATIC ====================
+  if (!serveStatic) {
+    return app;
+  }
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -1097,12 +1101,19 @@ async function startServer() {
     });
   }
 
+  return app;
+}
+
+async function startServer() {
+  const app = await createApp({ serveStatic: true });
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`tousapp server escuchando en http://0.0.0.0:${PORT} (${IS_PROD ? 'prod' : 'dev'})`);
   });
 }
 
-startServer().catch((err) => {
-  console.error('Error al iniciar el servidor:', err);
-  process.exit(1);
-});
+if (!process.env.VERCEL) {
+  startServer().catch((err) => {
+    console.error('Error al iniciar el servidor:', err);
+    process.exit(1);
+  });
+}

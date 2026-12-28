@@ -102,7 +102,8 @@ export interface DatabaseSchema {
   globalSettings: AdminGlobalSettings;
 }
 
-const DATA_ROOT = path.resolve(process.cwd(), process.env.DATA_DIR || 'data');
+const DEFAULT_DATA_DIR = process.env.VERCEL ? '/tmp/tousapp-data' : 'data';
+const DATA_ROOT = path.resolve(process.cwd(), process.env.DATA_DIR || DEFAULT_DATA_DIR);
 const DB_FILE = path.resolve(DATA_ROOT, 'tousapp-db.json');
 
 if (!DB_FILE.startsWith(DATA_ROOT + path.sep)) {
