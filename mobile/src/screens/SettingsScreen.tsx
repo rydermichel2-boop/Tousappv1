@@ -11,8 +11,19 @@ import {
   View,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
-import { ImagePlus, Lock, LogOut, Plus, ShieldCheck, Upload, X } from 'lucide-react-native';
+import {
+  CheckCircle2,
+  ImagePlus,
+  Lock,
+  LogOut,
+  Plus,
+  ShieldCheck,
+  Smartphone,
+  Upload,
+  X,
+} from 'lucide-react-native';
 import { APP_DOMAIN } from '../api';
+import { PhoneVerifyModal } from '../components/PhoneVerifyModal';
 import { ThemeColors } from '../theme';
 import { Business, Product, UserSession } from '../types';
 
@@ -28,6 +39,7 @@ interface SettingsScreenProps {
     currentPassword: string,
     newPassword: string,
   ) => Promise<{ ok: boolean; error?: string }>;
+  onUserUpdated: (updated: UserSession) => void;
   onLogoutAll: () => void;
   onSignOut: () => void;
 }
@@ -43,6 +55,7 @@ export function SettingsScreen({
   onAddProduct,
   onBulkImportProducts,
   onChangePassword,
+  onUserUpdated,
   onLogoutAll,
   onSignOut,
 }: SettingsScreenProps) {
@@ -58,6 +71,7 @@ export function SettingsScreen({
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [savingPassword, setSavingPassword] = useState(false);
+  const [showPhoneModal, setShowPhoneModal] = useState(false);
 
   const pickMultiplePhotos = async () => {
     const remaining = Math.max(0, MAX_PHOTOS - prodImages.length);
@@ -155,6 +169,32 @@ export function SettingsScreen({
         <Text style={{ fontSize: 12, color: theme.primary, fontWeight: '700', marginTop: 6 }}>
           {APP_DOMAIN}/{myBusiness.slug}
         </Text>
+
+        <View style={[styles.phoneStatusRow, { borderTopColor: theme.border }]}>
+          <View style={styles.phoneStatusInfo}>
+            {user.phoneVerified ? (
+              <CheckCircle2 size={16} color={theme.success} />
+            ) : (
+              <Smartphone size={16} color={theme.warning} />
+            )}
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 13, fontWeight: '700', color: theme.text }}>
+                {user.phoneVerified
+                  ? 'Teléfono verificado por SMS'
+                  : 'Teléfono pendiente de verificación'}
+              </Text>
+              <Text style={{ fontSize: 12, color: theme.textMuted }}>{user.phone}</Text>
+            </View>
+          </View>
+          <TouchableOpacity
+            onPress={() => setShowPhoneModal(true)}
+            style={[styles.secondaryBtn, { backgroundColor: theme.primarySoft }]}
+          >
+            <Text style={{ color: theme.primary, fontSize: 12, fontWeight: '700' }}>
+              {user.phoneVerified ? 'Cambiar' : 'Verificar'}
+            </Text>
+          </TouchableOpacity>
+        </View>
 
         <View style={[styles.switchRow, { borderTopColor: theme.border }]}>
           <Text style={{ color: theme.text, fontSize: 14, fontWeight: '600' }}>Modo oscuro</Text>
@@ -367,6 +407,17 @@ export function SettingsScreen({
         <LogOut size={16} color={theme.danger} />
         <Text style={{ color: theme.danger, fontWeight: '700', fontSize: 14 }}>Cerrar sesión</Text>
       </TouchableOpacity>
+
+      <PhoneVerifyModal
+        visible={showPhoneModal}
+        theme={theme}
+        initialPhone={user.phone}
+        onClose={() => setShowPhoneModal(false)}
+        onVerified={(updated) => {
+          onUserUpdated(updated);
+          Alert.alert('Teléfono verificado', 'Tu número quedó verificado por SMS.');
+        }}
+      />
     </ScrollView>
   );
 }
@@ -385,6 +436,21 @@ const styles = StyleSheet.create({
     marginTop: 8,
     paddingTop: 12,
     borderTopWidth: 1,
+  },
+  phoneStatusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    marginTop: 6,
+    paddingTop: 12,
+    borderTopWidth: 1,
+  },
+  phoneStatusInfo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flex: 1,
   },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   rowGap: { flexDirection: 'row', gap: 10 },

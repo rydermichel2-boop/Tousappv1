@@ -79,6 +79,7 @@ export interface UserSession {
   id: string;
   name: string;
   phone: string;
+  phoneVerified?: boolean;
   email: string;
   accountType: 'Persona' | 'Comercio';
   businessId?: string;
@@ -102,4 +103,14 @@ export function slugify(input: string): string {
     .replace(/\s+/g, '-')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '');
+}
+
+export function normalizeToE164(input: string): string {
+  const digits = input.replace(/\D/g, '');
+  if (!digits) return '';
+  return `+${digits}`;
+}
+
+export function isValidE164(input: string): boolean {
+  return /^\+[1-9]\d{7,14}$/.test(normalizeToE164(input));
 }

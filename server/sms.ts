@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 
 export type SmsPurpose = 'register' | 'login' | 'verify-phone';
-export type SmsDeliveryMode = 'twilio' | 'webhook' | 'preview';
+export type SmsDeliveryMode = 'twilio-verify' | 'twilio' | 'webhook' | 'preview';
 
 export function generateSixDigitCode(): string {
   return String(crypto.randomInt(100000, 1000000));
@@ -14,9 +14,13 @@ export function normalizePhoneDigits(phone: string): string {
 export function toE164Phone(phone: string): string {
   const trimmed = phone.trim();
   const digits = normalizePhoneDigits(trimmed);
+  if (!digits) return '';
   if (trimmed.startsWith('+')) return `+${digits}`;
-  if (digits.startsWith('54') && digits.length >= 12) return `+${digits}`;
   return `+${digits}`;
+}
+
+export function isStrictE164(phone: string): boolean {
+  return /^\+[1-9]\d{7,14}$/.test(phone);
 }
 
 export function maskPhoneNumber(phone: string): string {
@@ -54,6 +58,15 @@ export function getSmsProviderStatus(): {
   configured: boolean;
   previewAvailable: boolean;
 } {
+  const hasTwilioVerify = Boolean(
+    process.env.TWILIO_ACCOUNT_SID &&
+      process.env.TWILIO_AUTH_TOKEN &&
+      process.env.TWILIO_VERIFY_SERVICE_SID,
+  );
+  if (hasTwilioVerify) {
+    return { provider: 'twilio-verify', configured: true, previewAvailable: false };
+  }
+
   const hasTwilio = Boolean(
     process.env.TWILIO_ACCOUNT_SID &&
       process.env.TWILIO_AUTH_TOKEN &&
@@ -77,6 +90,92 @@ export function getSmsProviderStatus(): {
   };
 }
 
+function getTwilioAuthHeader(): string {
+  const sid = (process.env.TWILIO_ACCOUNT_SID || '').trim();
+  const token = (process.env.TWILIO_AUTH_TOKEN || '').trim();
+  return `Basic ${Buffer.from(`${sid}:${token}`).toString('base64')}`;
+}
+
+export async function sendTwilioVerifyOtp(phone: string): Promise<void> {
+  const serviceSid = (process.env.TWILIO_VERIFY_SERVICE_SID || '').trim();
+  const to = toE164Phone(phone);
+  if (!isStrictE164(to)) {
+    throw new Error('Ingresá un número de teléfono en formato internacional E.164 (ej. +5491112345678).');
+  }
+  if (!serviceSid || !/^VA[a-zA-Z0-9]{32}$/.test(serviceSid)) {
+    throw new Error('Configuración de Twilio Verify inválida en el servidor.');
+  }
+
+  const endpoint = `https://verify.twilio.com/v2/Services/${encodeURIComponent(serviceSid)}/Verifications`;
+  const form = new URLSearchParams({ To: to, Channel: 'sms' });
+
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: getTwilioAuthHeader(),
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: form.toString(),
+    signal: AbortSignal.timeout(10_000),
+  });
+
+  if (res.status === 429) {
+    throw new Error('Superaste el límite temporal de envíos SMS. Probá más tarde.');
+  }
+  if (!res.ok) {
+    throw new Error('No se pudo enviar el código SMS. Revisá el número en formato E.164.');
+  }
+}
+
+export async function checkTwilioVerifyOtp(
+  phone: string,
+  code: string,
+): Promise<{ approved: boolean; status: 'approved' | 'mismatch' | 'expired' | 'locked' }> {
+  const serviceSid = (process.env.TWILIO_VERIFY_SERVICE_SID || '').trim();
+  const to = toE164Phone(phone);
+  if (!isStrictE164(to) || !/^\d{6}$/.test(code)) {
+    return { approved: false, status: 'mismatch' };
+  }
+  if (!serviceSid || !/^VA[a-zA-Z0-9]{32}$/.test(serviceSid)) {
+    throw new Error('Configuración de Twilio Verify inválida en el servidor.');
+  }
+
+  const endpoint = `https://verify.twilio.com/v2/Services/${encodeURIComponent(serviceSid)}/VerificationCheck`;
+  const form = new URLSearchParams({ To: to, Code: code });
+
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: getTwilioAuthHeader(),
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: form.toString(),
+    signal: AbortSignal.timeout(10_000),
+  });
+
+  if (res.status === 404) {
+    return { approved: false, status: 'expired' };
+  }
+  if (res.status === 429) {
+    return { approved: false, status: 'locked' };
+  }
+  if (!res.ok) {
+    throw new Error('No se pudo validar el código SMS en este momento.');
+  }
+
+  const payload = (await res.json().catch(() => ({}))) as { status?: string; valid?: boolean };
+  if (payload.status === 'approved' && payload.valid !== false) {
+    return { approved: true, status: 'approved' };
+  }
+  if (payload.status === 'max_attempts_reached') {
+    return { approved: false, status: 'locked' };
+  }
+  if (payload.status === 'expired' || payload.status === 'canceled') {
+    return { approved: false, status: 'expired' };
+  }
+  return { approved: false, status: 'mismatch' };
+}
+
 export async function dispatchSmsOtp(
   phone: string,
   code: string,
@@ -92,18 +191,21 @@ export async function dispatchSmsOtp(
         : 'verificar tu teléfono';
   const bodyText = `Tu código de verificación tousapp para ${purposeText} es: ${code}. Vence en 5 minutos. No lo compartas con nadie.`;
 
+  if (status.provider === 'twilio-verify') {
+    await sendTwilioVerifyOtp(to);
+    return { delivery: 'twilio-verify' };
+  }
+
   if (status.provider === 'twilio') {
     const sid = process.env.TWILIO_ACCOUNT_SID!.trim();
-    const token = process.env.TWILIO_AUTH_TOKEN!.trim();
     const from = process.env.TWILIO_FROM_NUMBER!.trim();
     const endpoint = `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`;
-    const auth = Buffer.from(`${sid}:${token}`).toString('base64');
     const form = new URLSearchParams({ To: to, From: from, Body: bodyText });
 
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: {
-        Authorization: `Basic ${auth}`,
+        Authorization: getTwilioAuthHeader(),
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: form.toString(),
@@ -148,6 +250,6 @@ export async function dispatchSmsOtp(
   }
 
   throw new Error(
-    'El envío de SMS no está configurado en el servidor. Agregá TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN y TWILIO_FROM_NUMBER.',
+    'El envío de SMS no está configurado en el servidor. Configurá TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN y TWILIO_VERIFY_SERVICE_SID.',
   );
 }

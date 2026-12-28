@@ -285,11 +285,54 @@ export const mobileApi = {
       body: JSON.stringify({ currentPassword, newPassword }),
     }),
 
+  smsStatus: () =>
+    request<{
+      enabled: boolean;
+      codeLength: number;
+      ttlSec: number;
+      resendCooldownSec: number;
+      provider: 'twilio-verify' | 'twilio' | 'webhook' | 'preview';
+      configured: boolean;
+      previewAvailable: boolean;
+    }>('/api/auth/sms/status', { method: 'GET' }),
+
+  sendSmsCode: (phone: string, purpose: 'register' | 'login' | 'verify-phone') =>
+    request<{
+      ok: boolean;
+      maskedPhone: string;
+      expiresInSec: number;
+      resendAfterSec: number;
+      delivery: 'twilio-verify' | 'twilio' | 'webhook' | 'preview';
+      previewCode?: string;
+      retryAfterSec?: number;
+    }>('/api/auth/sms/send', {
+      method: 'POST',
+      body: JSON.stringify({ phone, purpose }),
+    }),
+
+  verifySmsCode: (
+    phone: string,
+    code: string,
+    purpose: 'register' | 'login' | 'verify-phone',
+  ) =>
+    request<{
+      ok: boolean;
+      verified: boolean;
+      smsProofToken?: string;
+      token?: string;
+      user?: UserSession;
+      attemptsLeft?: number;
+    }>('/api/auth/sms/verify', {
+      method: 'POST',
+      body: JSON.stringify({ phone, code, purpose }),
+    }),
+
   register: (payload: {
     name: string;
     phone: string;
     email: string;
     password: string;
+    smsProofToken: string;
     accountType: 'Persona' | 'Comercio';
     businessData?: {
       businessName: string;

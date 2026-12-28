@@ -119,6 +119,7 @@ export interface DatabaseSchema {
   globalSettings: AdminGlobalSettings;
   smsOtps: StoredSmsOtp[];
   smsProofs: StoredSmsProof[];
+  smsCooldowns?: Record<string, number>;
 }
 
 const DEFAULT_DATA_DIR = process.env.VERCEL ? '/tmp/tousapp-data' : 'data';
@@ -152,6 +153,7 @@ export function createEmptyDatabase(): DatabaseSchema {
     globalSettings: structuredClone(INITIAL_ADMIN_SETTINGS),
     smsOtps: [],
     smsProofs: [],
+    smsCooldowns: {},
   };
 }
 
@@ -188,6 +190,10 @@ function hydrateParsedDb(parsed: DatabaseSchema): DatabaseSchema {
   parsed.globalSettings = parsed.globalSettings || structuredClone(INITIAL_ADMIN_SETTINGS);
   parsed.smsOtps = (parsed.smsOtps || []).filter((o) => o.expiresAt > now);
   parsed.smsProofs = (parsed.smsProofs || []).filter((p) => p.expiresAt > now);
+  const cooldowns = parsed.smsCooldowns || {};
+  parsed.smsCooldowns = Object.fromEntries(
+    Object.entries(cooldowns).filter(([, ts]) => typeof ts === 'number' && ts + SMS_RESEND_COOLDOWN_MS > now),
+  );
   if (!parsed.adminAuth?.email) {
     parsed.adminAuth = { email: (process.env.ADMIN_EMAIL || ADMIN_OPERATOR_EMAIL).toLowerCase() };
   }
@@ -342,9 +348,27 @@ export function getSmsResendWaitSeconds(
   const active = db.smsOtps.find(
     (o) => o.phoneDigits === phoneDigits && o.purpose === purpose && o.expiresAt > now,
   );
-  if (!active) return 0;
-  const remainingMs = active.lastSentAt + SMS_RESEND_COOLDOWN_MS - now;
+  const cooldownKey = `${purpose}:${phoneDigits}`;
+  const markerSentAt = db.smsCooldowns?.[cooldownKey] || 0;
+  const latestSentAt = Math.max(active?.lastSentAt || 0, markerSentAt);
+  if (!latestSentAt) return 0;
+  const remainingMs = latestSentAt + SMS_RESEND_COOLDOWN_MS - now;
   return remainingMs > 0 ? Math.ceil(remainingMs / 1000) : 0;
+}
+
+export function markSmsSentCooldown(
+  db: DatabaseSchema,
+  phoneDigits: string,
+  purpose: 'register' | 'login' | 'verify-phone',
+): void {
+  const now = Date.now();
+  const cooldowns = db.smsCooldowns || {};
+  const cleaned = Object.fromEntries(
+    Object.entries(cooldowns).filter(([, ts]) => typeof ts === 'number' && ts + SMS_RESEND_COOLDOWN_MS > now),
+  );
+  cleaned[`${purpose}:${phoneDigits}`] = now;
+  db.smsCooldowns = cleaned;
+  saveDb(db);
 }
 
 export function saveSmsOtpChallenge(

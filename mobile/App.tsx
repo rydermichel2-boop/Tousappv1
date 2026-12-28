@@ -254,6 +254,7 @@ export default function App() {
               onAddProduct={handleAddProduct}
               onBulkImportProducts={handleBulkImportProducts}
               onChangePassword={handleChangePassword}
+              onUserUpdated={(updated) => setUser(updated)}
               onLogoutAll={handleLogoutAll}
               onSignOut={handleSignOut}
             />

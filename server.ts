@@ -4,7 +4,13 @@ import type { NextFunction, Request, Response } from 'express';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
-import { initRedis, isRedisReady } from './server/redis.ts';
+import {
+  checkDistributedRateLimit,
+  getRedisCooldownSec,
+  initRedis,
+  isRedisReady,
+  setRedisCooldown,
+} from './server/redis.ts';
 import { attachRealtimeServer } from './server/realtime.ts';
 import {
   billingRequestSchema,
@@ -16,10 +22,14 @@ import {
   workspaceSyncSchema,
 } from './server/schemas.ts';
 import {
+  checkTwilioVerifyOtp,
   dispatchSmsOtp,
   generateSixDigitCode,
   getSmsProviderStatus,
+  isStrictE164,
   maskPhoneNumber,
+  sendTwilioVerifyOtp,
+  toE164Phone,
 } from './server/sms.ts';
 import type {
   BillingStatus,
@@ -44,6 +54,7 @@ import {
   hashSecret,
   initPersistence,
   loadDb,
+  markSmsSentCooldown,
   normalizePhoneServer,
   nowArLabel,
   revokeAllUserSessions,
@@ -78,6 +89,16 @@ function checkRateLimit(key: string, maxRequests = 15, windowMs = 60_000): boole
   if (bucket.count >= maxRequests) return false;
   bucket.count += 1;
   return true;
+}
+
+async function enforceRateLimit(
+  key: string,
+  maxRequests: number,
+  windowSec: number,
+): Promise<boolean> {
+  const distributed = await checkDistributedRateLimit(key, maxRequests, windowSec);
+  if (distributed !== null) return distributed;
+  return checkRateLimit(key, maxRequests, windowSec * 1000);
 }
 
 function getBearerToken(req: Request): string | undefined {
@@ -262,7 +283,7 @@ export async function createApp({ serveStatic = true }: { serveStatic?: boolean 
 
   app.post('/api/auth/sms/send', async (req, res) => {
     const ip = req.ip || 'unknown';
-    if (!checkRateLimit(`sms-send-ip:${ip}`, 10, 60_000)) {
+    if (!(await enforceRateLimit(`sms-send-ip:${ip}`, 10, 60))) {
       res.status(429).json({ error: 'Demasiados códigos solicitados. Esperá un minuto.' });
       return;
     }
@@ -274,22 +295,20 @@ export async function createApp({ serveStatic = true }: { serveStatic?: boolean 
     }
 
     const { phone, purpose } = parsed.data;
-    const phoneDigits = normalizePhoneServer(phone);
-    if (phoneDigits.length < 8 || phoneDigits.length > 15) {
-      res.status(400).json({ error: 'Ingresá un número de teléfono válido (8 a 15 dígitos).' });
+    const e164Phone = toE164Phone(phone);
+    if (!isStrictE164(e164Phone)) {
+      res.status(400).json({
+        error: 'Ingresá un número en formato internacional E.164 (ej. +5491112345678).',
+      });
       return;
     }
-
-    if (!checkRateLimit(`sms-send-phone:${phoneDigits}`, 5, 10 * 60_000)) {
-      res.status(429).json({ error: 'Superaste el límite de SMS para este número. Probá en 10 minutos.' });
-      return;
-    }
+    const phoneDigits = normalizePhoneServer(e164Phone);
 
     const db = loadDb();
+    const session = getSession(req);
 
     if (purpose === 'verify-phone') {
-      const session = getSession(req);
-      if (!session || session.role !== 'user') {
+      if (!session || session.role !== 'user' || !session.userId) {
         res.status(401).json({ error: 'Iniciá sesión para verificar tu teléfono.' });
         return;
       }
@@ -313,7 +332,22 @@ export async function createApp({ serveStatic = true }: { serveStatic?: boolean 
       }
     }
 
-    const waitSec = getSmsResendWaitSeconds(db, phoneDigits, purpose);
+    // Per-user rate limit (authenticated callers) and per-phone rate limit
+    if (session?.userId) {
+      if (!(await enforceRateLimit(`sms-send-user:${session.userId}`, 5, 600))) {
+        res.status(429).json({ error: 'Superaste el límite de SMS para tu cuenta. Probá en 10 minutos.' });
+        return;
+      }
+    }
+    if (!(await enforceRateLimit(`sms-send-phone:${phoneDigits}`, 5, 600))) {
+      res.status(429).json({ error: 'Superaste el límite de SMS para este número. Probá en 10 minutos.' });
+      return;
+    }
+
+    const cooldownKey = `sms-cd:${purpose}:${phoneDigits}`;
+    const redisWait = await getRedisCooldownSec(cooldownKey);
+    const dbWait = getSmsResendWaitSeconds(db, phoneDigits, purpose);
+    const waitSec = Math.max(redisWait || 0, dbWait);
     if (waitSec > 0) {
       res.status(429).json({
         error: `Esperá ${waitSec} segundos antes de pedir otro código SMS.`,
@@ -322,15 +356,33 @@ export async function createApp({ serveStatic = true }: { serveStatic?: boolean 
       return;
     }
 
-    const code = generateSixDigitCode();
+    const providerStatus = getSmsProviderStatus();
+    const cooldownSec = Math.floor(SMS_RESEND_COOLDOWN_MS / 1000);
     try {
-      const dispatched = await dispatchSmsOtp(phone, code, purpose);
+      if (providerStatus.provider === 'twilio-verify') {
+        await sendTwilioVerifyOtp(e164Phone);
+        markSmsSentCooldown(db, phoneDigits, purpose);
+        await setRedisCooldown(cooldownKey, cooldownSec);
+        res.json({
+          ok: true,
+          maskedPhone: maskPhoneNumber(e164Phone),
+          expiresInSec: Math.floor(SMS_OTP_TTL_MS / 1000),
+          resendAfterSec: cooldownSec,
+          delivery: 'twilio-verify',
+        });
+        return;
+      }
+
+      const code = generateSixDigitCode();
+      const dispatched = await dispatchSmsOtp(e164Phone, code, purpose);
       saveSmsOtpChallenge(db, phoneDigits, purpose, code);
+      markSmsSentCooldown(db, phoneDigits, purpose);
+      await setRedisCooldown(cooldownKey, cooldownSec);
       res.json({
         ok: true,
-        maskedPhone: maskPhoneNumber(phone),
+        maskedPhone: maskPhoneNumber(e164Phone),
         expiresInSec: Math.floor(SMS_OTP_TTL_MS / 1000),
-        resendAfterSec: Math.floor(SMS_RESEND_COOLDOWN_MS / 1000),
+        resendAfterSec: cooldownSec,
         delivery: dispatched.delivery,
         ...(dispatched.previewCode ? { previewCode: dispatched.previewCode } : {}),
       });
@@ -340,9 +392,9 @@ export async function createApp({ serveStatic = true }: { serveStatic?: boolean 
     }
   });
 
-  app.post('/api/auth/sms/verify', (req, res) => {
+  app.post('/api/auth/sms/verify', async (req, res) => {
     const ip = req.ip || 'unknown';
-    if (!checkRateLimit(`sms-verify-ip:${ip}`, 20, 60_000)) {
+    if (!(await enforceRateLimit(`sms-verify-ip:${ip}`, 20, 60))) {
       res.status(429).json({ error: 'Demasiados intentos de verificación. Esperá un minuto.' });
       return;
     }
@@ -354,34 +406,93 @@ export async function createApp({ serveStatic = true }: { serveStatic?: boolean 
     }
 
     const { phone, code, purpose } = parsed.data;
-    const phoneDigits = normalizePhoneServer(phone);
-    if (phoneDigits.length < 8 || phoneDigits.length > 15) {
-      res.status(400).json({ error: 'Número de teléfono inválido.' });
+    const e164Phone = toE164Phone(phone);
+    if (!isStrictE164(e164Phone)) {
+      res.status(400).json({
+        error: 'Número inválido. Usá formato internacional E.164 (ej. +5491112345678).',
+      });
+      return;
+    }
+    const phoneDigits = normalizePhoneServer(e164Phone);
+
+    const db = loadDb();
+    const session = getSession(req);
+
+    if (purpose === 'verify-phone') {
+      if (!session || session.role !== 'user' || !session.userId) {
+        res.status(401).json({ error: 'Sesión requerida.' });
+        return;
+      }
+      const other = db.users.find(
+        (u) => u.id !== session.userId && normalizePhoneServer(u.phone) === phoneDigits,
+      );
+      if (other) {
+        res.status(409).json({ error: 'Ese número ya está asociado a otra cuenta.' });
+        return;
+      }
+    }
+
+    if (session?.userId) {
+      if (!(await enforceRateLimit(`sms-verify-user:${session.userId}`, 10, 600))) {
+        res.status(429).json({ error: 'Demasiados intentos para tu cuenta. Solicitá un nuevo código más tarde.' });
+        return;
+      }
+    }
+    if (!(await enforceRateLimit(`sms-verify-phone:${phoneDigits}`, 10, 600))) {
+      res.status(429).json({ error: 'Demasiados intentos para este número. Solicitá un nuevo código más tarde.' });
       return;
     }
 
-    const db = loadDb();
-    const result = verifySmsOtpChallenge(db, phoneDigits, purpose, code);
-    if (!result.ok) {
-      if (result.reason === 'mismatch') {
-        res.status(401).json({
-          error: `Código incorrecto. Te quedan ${result.attemptsLeft} intento${result.attemptsLeft === 1 ? '' : 's'}.`,
-          attemptsLeft: result.attemptsLeft,
-        });
+    const providerStatus = getSmsProviderStatus();
+    if (providerStatus.provider === 'twilio-verify') {
+      try {
+        const check = await checkTwilioVerifyOtp(e164Phone, code);
+        if (!check.approved) {
+          if (check.status === 'locked') {
+            res.status(429).json({
+              error: 'Se agotaron los intentos permitidos. Solicitá un nuevo código SMS.',
+              attemptsLeft: 0,
+            });
+            return;
+          }
+          if (check.status === 'expired') {
+            res.status(400).json({
+              error: 'El código SMS venció o no fue solicitado. Pedí uno nuevo.',
+              attemptsLeft: 0,
+            });
+            return;
+          }
+          res.status(401).json({ error: 'Código incorrecto. Revisá el SMS e intentá nuevamente.' });
+          return;
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'No se pudo validar el código SMS.';
+        res.status(503).json({ error: message });
         return;
       }
-      if (result.reason === 'locked') {
-        res.status(429).json({
-          error: 'Se agotaron los intentos permitidos. Solicitá un nuevo código SMS.',
+    } else {
+      const result = verifySmsOtpChallenge(db, phoneDigits, purpose, code);
+      if (!result.ok) {
+        if (result.reason === 'mismatch') {
+          res.status(401).json({
+            error: `Código incorrecto. Te quedan ${result.attemptsLeft} intento${result.attemptsLeft === 1 ? '' : 's'}.`,
+            attemptsLeft: result.attemptsLeft,
+          });
+          return;
+        }
+        if (result.reason === 'locked') {
+          res.status(429).json({
+            error: 'Se agotaron los intentos permitidos. Solicitá un nuevo código SMS.',
+            attemptsLeft: 0,
+          });
+          return;
+        }
+        res.status(400).json({
+          error: 'El código SMS venció o no fue solicitado. Pedí uno nuevo.',
           attemptsLeft: 0,
         });
         return;
       }
-      res.status(400).json({
-        error: 'El código SMS venció o no fue solicitado. Pedí uno nuevo.',
-        attemptsLeft: 0,
-      });
-      return;
     }
 
     if (purpose === 'register') {
@@ -406,17 +517,12 @@ export async function createApp({ serveStatic = true }: { serveStatic?: boolean 
     }
 
     // verify-phone
-    const session = getSession(req);
-    if (!session || session.role !== 'user') {
-      res.status(401).json({ error: 'Sesión requerida.' });
-      return;
-    }
-    const authUser = db.users.find((u) => u.id === session.userId);
+    const authUser = db.users.find((u) => u.id === session?.userId);
     if (!authUser) {
       res.status(401).json({ error: 'Sesión inválida.' });
       return;
     }
-    authUser.phone = phone.trim();
+    authUser.phone = e164Phone;
     authUser.phoneVerified = true;
     saveDb(db);
     res.json({ ok: true, verified: true, user: sanitizeUser(authUser) });
@@ -613,11 +719,12 @@ export async function createApp({ serveStatic = true }: { serveStatic?: boolean 
       res.status(400).json({ error: 'Ingresá tu nombre completo.' });
       return;
     }
-    const phoneDigits = normalizePhoneServer(phone);
-    if (phoneDigits.length < 8 || phoneDigits.length > 15) {
-      res.status(400).json({ error: 'Ingresá un número de teléfono válido.' });
+    const e164Phone = toE164Phone(phone);
+    if (!isStrictE164(e164Phone)) {
+      res.status(400).json({ error: 'Ingresá un número de teléfono válido en formato E.164 (ej. +5491112345678).' });
       return;
     }
+    const phoneDigits = normalizePhoneServer(e164Phone);
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
       res.status(400).json({ error: 'Ingresá un correo electrónico válido.' });
       return;
@@ -769,7 +876,7 @@ export async function createApp({ serveStatic = true }: { serveStatic?: boolean 
     const newUser = {
       id: `usr-${Date.now()}`,
       name,
-      phone,
+      phone: e164Phone,
       phoneVerified: true,
       email,
       accountType,

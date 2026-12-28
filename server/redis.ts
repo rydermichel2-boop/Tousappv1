@@ -80,3 +80,23 @@ export async function checkDistributedRateLimit(
     return null;
   }
 }
+
+export async function getRedisCooldownSec(key: string): Promise<number | null> {
+  if (!redisReady || !redisClient) return null;
+  try {
+    const ttl = await redisClient.ttl(`cd:${key}`);
+    return ttl > 0 ? ttl : 0;
+  } catch {
+    return null;
+  }
+}
+
+export async function setRedisCooldown(key: string, seconds: number): Promise<boolean> {
+  if (!redisReady || !redisClient) return false;
+  try {
+    await redisClient.set(`cd:${key}`, '1', 'EX', Math.max(1, Math.ceil(seconds)));
+    return true;
+  } catch {
+    return false;
+  }
+}
