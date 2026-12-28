@@ -37,6 +37,11 @@ const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 
 function checkRateLimit(key: string, maxRequests = 15, windowMs = 60_000): boolean {
   const now = Date.now();
+  if (rateBuckets.size > 2000) {
+    for (const [k, v] of rateBuckets.entries()) {
+      if (v.resetAt <= now) rateBuckets.delete(k);
+    }
+  }
   const bucket = rateBuckets.get(key);
   if (!bucket || bucket.resetAt <= now) {
     rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
@@ -322,6 +327,11 @@ async function startServer() {
   });
 
   app.post('/api/auth/change-password', requireUser, (req, res) => {
+    const ip = req.ip || 'unknown';
+    if (!checkRateLimit(`change-pw:${ip}`, 10, 60_000)) {
+      res.status(429).json({ error: 'Demasiados intentos. Esperá un minuto.' });
+      return;
+    }
     const session = (req as Request & { session: StoredSession }).session;
     const currentPassword = String(req.body?.currentPassword || '');
     const newPassword = String(req.body?.newPassword || '');
@@ -566,10 +576,10 @@ async function startServer() {
     const authUser = db.users.find((u) => u.id === session.userId);
     const { chats, activity, favorites, securityNotices, businesses } = req.body || {};
 
-    if (Array.isArray(chats)) db.chats = chats;
-    if (Array.isArray(activity)) db.activity = activity;
-    if (Array.isArray(favorites)) db.favorites = favorites;
-    if (Array.isArray(securityNotices)) db.securityNotices = securityNotices;
+    if (Array.isArray(chats)) db.chats = chats.slice(0, 500);
+    if (Array.isArray(activity)) db.activity = activity.slice(0, 500);
+    if (Array.isArray(favorites)) db.favorites = favorites.filter((x): x is string => typeof x === 'string').slice(0, 200);
+    if (Array.isArray(securityNotices)) db.securityNotices = securityNotices.slice(0, 200);
 
     // Enforce ownership: authenticated user can only edit their own business catalog/prices/photos
     if (Array.isArray(businesses) && authUser?.businessId) {
@@ -596,6 +606,11 @@ async function startServer() {
 
   // ==================== PUBLIC / USER QUEUE SUBMISSIONS ====================
   app.post('/api/reports', (req, res) => {
+    const ip = req.ip || 'unknown';
+    if (!checkRateLimit(`reports:${ip}`, 10, 60_000)) {
+      res.status(429).json({ error: 'Demasiados reportes enviados. Esperá un minuto.' });
+      return;
+    }
     const db = loadDb();
     const businessId = String(req.body?.businessId || '').trim();
     const business = db.businesses.find((b) => b.id === businessId);
@@ -625,6 +640,11 @@ async function startServer() {
   });
 
   app.post('/api/verifications', requireUser, (req, res) => {
+    const ip = req.ip || 'unknown';
+    if (!checkRateLimit(`verif:${ip}`, 10, 60_000)) {
+      res.status(429).json({ error: 'Demasiadas solicitudes. Esperá un minuto.' });
+      return;
+    }
     const session = (req as Request & { session: StoredSession }).session;
     const db = loadDb();
     const authUser = db.users.find((u) => u.id === session.userId);
@@ -633,8 +653,8 @@ async function startServer() {
       res.status(403).json({ error: 'Solo podés verificar tu propio comercio.' });
       return;
     }
-    const ownerName = String(req.body?.ownerName || '').trim();
-    const cuitOrDni = String(req.body?.cuitOrDni || '20-34918273-4').trim();
+    const ownerName = String(req.body?.ownerName || '').trim().slice(0, 100);
+    const cuitOrDni = String(req.body?.cuitOrDni || '20-34918273-4').trim().slice(0, 32);
     const business = db.businesses.find((b) => b.id === businessId);
     if (!business) {
       res.status(404).json({ error: 'Comercio no encontrado.' });
@@ -663,6 +683,11 @@ async function startServer() {
   });
 
   app.post('/api/billing/request', requireUser, (req, res) => {
+    const ip = req.ip || 'unknown';
+    if (!checkRateLimit(`billing:${ip}`, 10, 60_000)) {
+      res.status(429).json({ error: 'Demasiadas solicitudes. Esperá un minuto.' });
+      return;
+    }
     const session = (req as Request & { session: StoredSession }).session;
     const db = loadDb();
     const authUser = db.users.find((u) => u.id === session.userId);
@@ -710,6 +735,11 @@ async function startServer() {
 
   // First-run atomic claim when ADMIN_PASSCODE env var is not configured
   app.post('/api/admin/bootstrap', (req, res) => {
+    const ip = req.ip || 'unknown';
+    if (!checkRateLimit(`admin-boot:${ip}`, 5, 60_000)) {
+      res.status(429).json({ error: 'Demasiados intentos. Esperá un minuto.' });
+      return;
+    }
     const envPass = getConfiguredAdminPasscode();
     if (envPass) {
       res.status(409).json({ error: 'La clave de administrador ya está definida por entorno.' });
@@ -1028,8 +1058,30 @@ async function startServer() {
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
+    });
+    // In middlewareMode with HMR/WS disabled, Vite 8's client still attempts to open a
+    // WebSocket to port 24678. Skip only that auto-connect while keeping updateStyle/etc.
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const transformed = await vite.transformRequest('/@vite/client');
+        if (!transformed) return next();
+        const code = transformed.code
+          .replace(
+            'transport.connect(createHMRHandler(handleMessage));',
+            '/* HMR WebSocket disabled in middlewareMode */',
+          )
+          .replace(
+            'else throw new SendBeforeConnectError("send was called before connect");',
+            'else return;',
+          );
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.send(code);
+      } catch (err) {
+        next(err);
+      }
     });
     app.use(vite.middlewares);
   } else {

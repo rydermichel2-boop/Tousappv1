@@ -43,7 +43,9 @@ jobs:
           SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_KEY }}
           SSH_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
         run: |
+          set -euo pipefail
           mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
@@ -54,21 +56,24 @@ jobs:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
         run: |
+          set -euo pipefail
           rsync -az --delete \
+            -e "ssh -o StrictHostKeyChecking=yes -o BatchMode=yes" \
             --exclude='.git' \
             --exclude='.github' \
             --exclude='node_modules' \
             --exclude='.env' \
             --exclude='.env.*' \
             --exclude='data' \
-            ./ ${VPS_USER}@${VPS_HOST}:/opt/node-api/
+            ./ "${VPS_USER}@${VPS_HOST}:/opt/node-api/"
 
       - name: Deploy application
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
         run: |
-          ssh ${VPS_USER}@${VPS_HOST} \
+          set -euo pipefail
+          ssh -o StrictHostKeyChecking=yes -o BatchMode=yes "${VPS_USER}@${VPS_HOST}" \
             "cd /opt/node-api && docker compose up -d --build --no-deps node-api"
 
       - name: Verify deployment
@@ -76,5 +81,8 @@ jobs:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
         run: |
-          ssh ${VPS_USER}@${VPS_HOST} \
-            "docker inspect --format='{{.State.Status}}' node-api"
+          set -euo pipefail
+          STATUS="$(ssh -o StrictHostKeyChecking=yes -o BatchMode=yes "${VPS_USER}@${VPS_HOST}" \
+            "docker inspect --format='{{.State.Status}}' node-api")"
+          echo "Container status: ${STATUS}"
+          test "${STATUS}" = "running"

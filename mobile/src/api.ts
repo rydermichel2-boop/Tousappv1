@@ -2,10 +2,15 @@ import * as SecureStore from 'expo-secure-store';
 import { ActivityItem, Business, ChatThread, UserSession } from './types';
 
 export const APP_DOMAIN = 'tousapp.com.ar';
+const RAW_API_BASE = (process.env.EXPO_PUBLIC_API_URL || `https://${APP_DOMAIN}`).replace(/\/+$/, '');
+const IS_DEV = typeof __DEV__ !== 'undefined' ? __DEV__ : false;
 export const API_BASE =
-  (process.env.EXPO_PUBLIC_API_URL || `https://${APP_DOMAIN}`).replace(/\/+$/, '');
+  !IS_DEV && RAW_API_BASE.startsWith('http://') && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(RAW_API_BASE)
+    ? `https://${RAW_API_BASE.slice('http://'.length)}`
+    : RAW_API_BASE;
 
 const TOKEN_KEY = 'tousapp_user_token';
+const REQUEST_TIMEOUT_MS = 15_000;
 let memoryToken: string | null = null;
 
 export async function getStoredToken(): Promise<string | null> {
@@ -45,10 +50,14 @@ async function request<T>(
     headers.Authorization = `Bearer ${token}`;
   }
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
   try {
     const res = await fetch(`${API_BASE}${path}`, {
       ...options,
       headers,
+      signal: controller.signal,
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -60,13 +69,18 @@ async function request<T>(
       };
     }
     return { ok: true, status: res.status, data: data as T };
-  } catch {
+  } catch (err) {
+    const aborted = err instanceof Error && err.name === 'AbortError';
     return {
       ok: false,
       status: 0,
       data: {} as T,
-      error: `No se pudo conectar con ${API_BASE}. Revisá tu conexión.`,
+      error: aborted
+        ? 'La conexión tardó demasiado. Intentá nuevamente.'
+        : `No se pudo conectar con ${API_BASE}. Revisá tu conexión.`,
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
