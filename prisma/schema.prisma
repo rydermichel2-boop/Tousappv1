@@ -1,0 +1,216 @@
+// tousapp — Esquema Prisma para PostgreSQL (Neon con connection pooling)
+// Variables requeridas:
+//   DATABASE_URL = URL pooled de Neon (-pooler...sslmode=require&pgbouncer=true)
+//   DIRECT_URL   = URL directa de Neon para migraciones (prisma migrate deploy)
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ---------- Modelos compatibles con Better Auth ----------
+model User {
+  id            String    @id @default(cuid())
+  name          String
+  email         String    @unique
+  emailVerified Boolean   @default(false)
+  phone         String?   @unique
+  image         String?
+  accountType   String    @default("Persona") // "Persona" | "Comercio"
+  role          String    @default("user") // "user" | "merchant" | "admin"
+  businessId    String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  sessions      Session[]
+  accounts      Account[]
+  businesses    Business[]
+  pushTokens    PushToken[]
+  activities    ActivityItem[]
+  messages      Message[]
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  expiresAt DateTime
+  token     String   @unique
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+}
+
+model Account {
+  id                    String    @id @default(cuid())
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@unique([providerId, accountId])
+  @@index([userId])
+}
+
+model Verification {
+  id         String   @id @default(cuid())
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+}
+
+model PushToken {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expoToken String   @unique
+  platform  String   // "ios" | "android"
+  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+// ---------- Dominio tousapp ----------
+model Business {
+  id          String   @id @default(cuid())
+  ownerId     String?
+  owner       User?    @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+  slug        String   @unique
+  name        String
+  rubro       String
+  tagline     String   @default("")
+  description String   @default("")
+  city        String   @default("CABA")
+  neighborhood String  @default("")
+  verified    Boolean  @default(false)
+  featured    Boolean  @default(false)
+  suspended   Boolean  @default(false)
+  planId      String   @default("inicial")
+  coverImage  String   @default("")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  products    Product[]
+  services    Service[]
+  chats       ChatThread[]
+  activities  ActivityItem[]
+
+  @@index([rubro, suspended])
+  @@index([featured, suspended])
+}
+
+model Product {
+  id          String   @id @default(cuid())
+  businessId  String
+  business    Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name        String
+  description String   @default("")
+  priceArs    Int
+  stock       Int      @default(0)
+  category    String   @default("General")
+  sizes       String[] @default([])
+  images      String[] @default([])
+  featured    Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([businessId])
+}
+
+model Service {
+  id            String   @id @default(cuid())
+  businessId    String
+  business      Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name          String
+  description   String   @default("")
+  priceArs      Int
+  durationMin   Int      @default(30)
+  depositAmount Int      @default(0)
+  category      String   @default("General")
+  featured      Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([businessId])
+}
+
+model ChatThread {
+  id            String    @id @default(cuid())
+  businessId    String?
+  business      Business? @relation(fields: [businessId], references: [id], onDelete: SetNull)
+  title         String
+  subtitle      String    @default("")
+  ephemeralMode String    @default("off") // "off" | "24h" | "7d"
+  lastMessageAt DateTime  @default(now())
+  createdAt     DateTime  @default(now())
+
+  messages      Message[]
+
+  @@index([businessId])
+}
+
+model Message {
+  id           String     @id @default(cuid())
+  chatId       String
+  chat         ChatThread @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  senderId     String?
+  sender       User?      @relation(fields: [senderId], references: [id], onDelete: SetNull)
+  clientTempId String?    @unique
+  senderRole   String     @default("user") // "user" | "business" | "auto" | "system"
+  text         String
+  createdAt    DateTime   @default(now())
+
+  @@index([chatId, createdAt])
+}
+
+model ActivityItem {
+  id            String   @id @default(cuid())
+  userId        String?
+  user          User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  businessId    String
+  business      Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  direction     String   @default("compra") // "compra" | "venta"
+  kind          String   // "pedido" | "turno"
+  summary       String
+  totalAmount   Int      @default(0)
+  depositAmount Int      @default(0)
+  status        String   @default("Pendiente")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([userId, createdAt])
+  @@index([businessId, createdAt])
+}
+
+model AuditLog {
+  id            BigInt   @id @default(autoincrement())
+  operatorEmail String
+  action        String
+  entity        String
+  detail        String
+  createdAt     DateTime @default(now())
+
+  @@index([createdAt])
+}

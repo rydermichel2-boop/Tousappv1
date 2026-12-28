@@ -2,7 +2,17 @@ import 'dotenv/config';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
+import { initRedis, isRedisReady } from './server/redis.ts';
+import { attachRealtimeServer } from './server/realtime.ts';
+import {
+  billingRequestSchema,
+  loginSchema,
+  reportSchema,
+  verificationSchema,
+  workspaceSyncSchema,
+} from './server/schemas.ts';
 import type {
   BillingStatus,
   Business,
@@ -111,7 +121,7 @@ function getPublicCover(rubro: string): string {
 }
 
 export async function createApp({ serveStatic = true }: { serveStatic?: boolean } = {}) {
-  await initPersistence();
+  await Promise.all([initPersistence(), initRedis()]);
 
   const app = express();
   app.disable('x-powered-by');
@@ -172,6 +182,8 @@ export async function createApp({ serveStatic = true }: { serveStatic?: boolean 
       ok: true,
       mode: IS_PROD ? 'production' : 'local',
       storage: getStorageBackend(),
+      redis: isRedisReady() ? 'connected' : 'in-memory',
+      realtime: process.env.VERCEL ? 'external-ws-required' : 'socketio-websocket',
       domain: process.env.APP_DOMAIN || 'tousapp.com.ar',
       timestamp: new Date().toISOString(),
     });
@@ -280,12 +292,12 @@ export async function createApp({ serveStatic = true }: { serveStatic?: boolean 
       return;
     }
 
-    const identifier = String(req.body?.identifier || '').trim();
-    const password = String(req.body?.password || '');
-    if (!identifier) {
-      res.status(400).json({ error: 'Ingresá tu teléfono o correo electrónico.' });
+    const parsedLogin = loginSchema.safeParse(req.body);
+    if (!parsedLogin.success) {
+      res.status(400).json({ error: parsedLogin.error.issues[0]?.message || 'Ingresá tu teléfono o correo electrónico.' });
       return;
     }
+    const { identifier, password } = parsedLogin.data;
 
     const db = loadDb();
     const found = findUserByIdentifier(db, identifier);
@@ -597,16 +609,23 @@ export async function createApp({ serveStatic = true }: { serveStatic?: boolean 
     const session = (req as Request & { session: StoredSession }).session;
     const db = loadDb();
     const authUser = db.users.find((u) => u.id === session.userId);
-    const { chats, activity, favorites, securityNotices, businesses } = req.body || {};
+    const parsedSync = workspaceSyncSchema.safeParse(req.body || {});
+    if (!parsedSync.success) {
+      res.status(400).json({ error: 'Estructura de sincronización inválida.' });
+      return;
+    }
+    const { chats, activity, favorites, securityNotices, businesses } = parsedSync.data;
 
-    if (Array.isArray(chats)) db.chats = chats.slice(0, 500);
-    if (Array.isArray(activity)) db.activity = activity.slice(0, 500);
-    if (Array.isArray(favorites)) db.favorites = favorites.filter((x): x is string => typeof x === 'string').slice(0, 200);
-    if (Array.isArray(securityNotices)) db.securityNotices = securityNotices.slice(0, 200);
+    if (chats) db.chats = chats as unknown as typeof db.chats;
+    if (activity) db.activity = activity as unknown as typeof db.activity;
+    if (favorites) db.favorites = favorites;
+    if (securityNotices) db.securityNotices = securityNotices as unknown as typeof db.securityNotices;
 
     // Enforce ownership: authenticated user can only edit their own business catalog/prices/photos
-    if (Array.isArray(businesses) && authUser?.businessId) {
-      const incomingOwn = businesses.find((b: Business) => b.id === authUser.businessId);
+    if (businesses && authUser?.businessId) {
+      const incomingOwn = (businesses as unknown as Business[]).find(
+        (b) => b.id === authUser.businessId,
+      );
       if (incomingOwn) {
         db.businesses = db.businesses.map((prev) => {
           if (prev.id !== authUser.businessId) return prev;
@@ -634,8 +653,13 @@ export async function createApp({ serveStatic = true }: { serveStatic?: boolean 
       res.status(429).json({ error: 'Demasiados reportes enviados. Esperá un minuto.' });
       return;
     }
+    const parsedReport = reportSchema.safeParse(req.body);
+    if (!parsedReport.success) {
+      res.status(400).json({ error: 'Datos de denuncia inválidos.' });
+      return;
+    }
     const db = loadDb();
-    const businessId = String(req.body?.businessId || '').trim();
+    const businessId = parsedReport.data.businessId;
     const business = db.businesses.find((b) => b.id === businessId);
     if (!business) {
       res.status(404).json({ error: 'Comercio no encontrado.' });
@@ -668,10 +692,15 @@ export async function createApp({ serveStatic = true }: { serveStatic?: boolean 
       res.status(429).json({ error: 'Demasiadas solicitudes. Esperá un minuto.' });
       return;
     }
+    const parsedVerif = verificationSchema.safeParse(req.body);
+    if (!parsedVerif.success) {
+      res.status(400).json({ error: 'Datos de verificación inválidos.' });
+      return;
+    }
     const session = (req as Request & { session: StoredSession }).session;
     const db = loadDb();
     const authUser = db.users.find((u) => u.id === session.userId);
-    const businessId = String(req.body?.businessId || '').trim();
+    const businessId = parsedVerif.data.businessId;
     if (!authUser?.businessId || authUser.businessId !== businessId) {
       res.status(403).json({ error: 'Solo podés verificar tu propio comercio.' });
       return;
@@ -711,10 +740,15 @@ export async function createApp({ serveStatic = true }: { serveStatic?: boolean 
       res.status(429).json({ error: 'Demasiadas solicitudes. Esperá un minuto.' });
       return;
     }
+    const parsedBill = billingRequestSchema.safeParse(req.body);
+    if (!parsedBill.success) {
+      res.status(400).json({ error: 'Solicitud de plan inválida.' });
+      return;
+    }
     const session = (req as Request & { session: StoredSession }).session;
     const db = loadDb();
     const authUser = db.users.find((u) => u.id === session.userId);
-    const businessId = String(req.body?.businessId || '').trim();
+    const businessId = parsedBill.data.businessId;
     if (!authUser?.businessId || authUser.businessId !== businessId) {
       res.status(403).json({ error: 'Solo podés solicitar planes para tu propio comercio.' });
       return;
@@ -1129,8 +1163,12 @@ export async function createApp({ serveStatic = true }: { serveStatic?: boolean 
 
 async function startServer() {
   const app = await createApp({ serveStatic: true });
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`tousapp server escuchando en http://0.0.0.0:${PORT} (${IS_PROD ? 'prod' : 'dev'})`);
+  const httpServer = http.createServer(app);
+  attachRealtimeServer(httpServer);
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(
+      `tousapp server escuchando en http://0.0.0.0:${PORT} (${IS_PROD ? 'prod' : 'dev'}, ws=socketio)`,
+    );
   });
 }
 

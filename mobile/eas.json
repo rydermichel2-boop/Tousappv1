@@ -5,17 +5,30 @@
   "build": {
     "development": {
       "developmentClient": true,
-      "distribution": "internal"
-    },
-    "preview": {
       "distribution": "internal",
+      "channel": "development",
+      "env": {
+        "EXPO_PUBLIC_APP_ENV": "development"
+      }
+    },
+    "staging": {
+      "distribution": "internal",
+      "channel": "staging",
       "android": {
         "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_APP_ENV": "staging",
+        "EXPO_PUBLIC_API_URL": "https://staging.tousapp.com.ar",
+        "EXPO_PUBLIC_WS_URL": "wss://ws-staging.tousapp.com.ar"
       }
     },
     "production": {
+      "channel": "production",
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://tousapp.com.ar"
+        "EXPO_PUBLIC_APP_ENV": "production",
+        "EXPO_PUBLIC_API_URL": "https://tousapp.com.ar",
+        "EXPO_PUBLIC_WS_URL": "wss://ws.tousapp.com.ar"
       }
     }
   },
