@@ -14,21 +14,10 @@ import type {
   SecurityNotice,
   VerificationRequest,
 } from '../src/types.ts';
-import {
-  INITIAL_ACTIVITY,
-  INITIAL_BUSINESSES,
-  INITIAL_CHATS,
-  INITIAL_CONTACTS,
-  normalizeText,
-} from '../src/data/mockData.ts';
+import { normalizeText } from '../src/data/mockData.ts';
 import {
   ADMIN_OPERATOR_EMAIL,
   INITIAL_ADMIN_SETTINGS,
-  INITIAL_AUDIT_LOG,
-  INITIAL_BILLING_RECORDS,
-  INITIAL_BUSINESS_PLANS,
-  INITIAL_MODERATION_REPORTS,
-  INITIAL_VERIFICATION_REQUESTS,
 } from '../src/data/adminMockData.ts';
 import {
   initPostgres,
@@ -41,6 +30,7 @@ export interface StoredUser {
   id: string;
   name: string;
   phone: string;
+  phoneVerified?: boolean;
   email: string;
   accountType: 'Persona' | 'Comercio';
   businessId?: string;
@@ -55,6 +45,7 @@ export interface PublicUser {
   id: string;
   name: string;
   phone: string;
+  phoneVerified: boolean;
   email: string;
   accountType: 'Persona' | 'Comercio';
   businessId?: string;
@@ -66,11 +57,31 @@ export function sanitizeUser(user: StoredUser): PublicUser {
     id: user.id,
     name: user.name,
     phone: user.phone,
+    phoneVerified: Boolean(user.phoneVerified),
     email: user.email,
     accountType: user.accountType,
     businessId: user.businessId,
     createdAt: user.createdAt,
   };
+}
+
+export interface StoredSmsOtp {
+  id: string;
+  phoneDigits: string;
+  purpose: 'register' | 'login' | 'verify-phone';
+  salt: string;
+  codeHash: string;
+  expiresAt: number;
+  lastSentAt: number;
+  attempts: number;
+  maxAttempts: number;
+}
+
+export interface StoredSmsProof {
+  tokenHash: string;
+  phoneDigits: string;
+  purpose: 'register' | 'login' | 'verify-phone';
+  expiresAt: number;
 }
 
 export interface StoredSession {
@@ -106,6 +117,8 @@ export interface DatabaseSchema {
   billingRecords: PlanBillingRecord[];
   auditLog: AdminAuditEntry[];
   globalSettings: AdminGlobalSettings;
+  smsOtps: StoredSmsOtp[];
+  smsProofs: StoredSmsProof[];
 }
 
 const DEFAULT_DATA_DIR = process.env.VERCEL ? '/tmp/tousapp-data' : 'data';
@@ -116,47 +129,34 @@ if (!DB_FILE.startsWith(DATA_ROOT + path.sep)) {
   throw new Error('Ruta de base de datos inválida.');
 }
 
-const DEFAULT_USERS: StoredUser[] = [
-  {
-    id: 'usr-mateo',
-    name: 'Mateo Álvarez',
-    phone: '+54 9 11 5520-1984',
-    email: 'mateo@ejemplo.com.ar',
-    accountType: 'Comercio',
-    businessId: 'biz-fuego-grano',
-    createdAt: '2026-12-20T10:00:00.000Z',
-  },
-];
-
-function createSeedDatabase(): DatabaseSchema {
+export function createEmptyDatabase(): DatabaseSchema {
   return {
-    version: 1,
-    users: structuredClone(DEFAULT_USERS),
+    version: 2,
+    users: [],
     sessions: [],
     adminAuth: {
       email: (process.env.ADMIN_EMAIL || ADMIN_OPERATOR_EMAIL).toLowerCase(),
     },
-    businesses: structuredClone(INITIAL_BUSINESSES),
+    businesses: [],
     suspendedBusinessIds: [],
-    businessPlans: structuredClone(INITIAL_BUSINESS_PLANS),
-    chats: structuredClone(INITIAL_CHATS),
-    contacts: structuredClone(INITIAL_CONTACTS),
-    favorites: ['biz-fuego-grano', 'biz-navaja-norte'],
-    activity: structuredClone(INITIAL_ACTIVITY),
-    securityNotices: [
-      {
-        id: 'sec-1',
-        timestamp: '20 dic · 10:15',
-        title: 'Alias verificado',
-        detail: 'Se validó con passkey la configuración inicial de fuegoygrano.cafe.',
-      },
-    ],
-    verificationRequests: structuredClone(INITIAL_VERIFICATION_REQUESTS),
-    moderationReports: structuredClone(INITIAL_MODERATION_REPORTS),
-    billingRecords: structuredClone(INITIAL_BILLING_RECORDS),
-    auditLog: structuredClone(INITIAL_AUDIT_LOG),
+    businessPlans: {},
+    chats: [],
+    contacts: [],
+    favorites: [],
+    activity: [],
+    securityNotices: [],
+    verificationRequests: [],
+    moderationReports: [],
+    billingRecords: [],
+    auditLog: [],
     globalSettings: structuredClone(INITIAL_ADMIN_SETTINGS),
+    smsOtps: [],
+    smsProofs: [],
   };
+}
+
+function createSeedDatabase(): DatabaseSchema {
+  return createEmptyDatabase();
 }
 
 let cachedDb: DatabaseSchema | null = null;
@@ -171,7 +171,23 @@ function ensureDataDir() {
 
 function hydrateParsedDb(parsed: DatabaseSchema): DatabaseSchema {
   const now = Date.now();
+  parsed.users = parsed.users || [];
   parsed.sessions = (parsed.sessions || []).filter((s) => s.expiresAt > now);
+  parsed.businesses = parsed.businesses || [];
+  parsed.suspendedBusinessIds = parsed.suspendedBusinessIds || [];
+  parsed.businessPlans = parsed.businessPlans || {};
+  parsed.chats = parsed.chats || [];
+  parsed.contacts = parsed.contacts || [];
+  parsed.favorites = parsed.favorites || [];
+  parsed.activity = parsed.activity || [];
+  parsed.securityNotices = parsed.securityNotices || [];
+  parsed.verificationRequests = parsed.verificationRequests || [];
+  parsed.moderationReports = parsed.moderationReports || [];
+  parsed.billingRecords = parsed.billingRecords || [];
+  parsed.auditLog = parsed.auditLog || [];
+  parsed.globalSettings = parsed.globalSettings || structuredClone(INITIAL_ADMIN_SETTINGS);
+  parsed.smsOtps = (parsed.smsOtps || []).filter((o) => o.expiresAt > now);
+  parsed.smsProofs = (parsed.smsProofs || []).filter((p) => p.expiresAt > now);
   if (!parsed.adminAuth?.email) {
     parsed.adminAuth = { email: (process.env.ADMIN_EMAIL || ADMIN_OPERATOR_EMAIL).toLowerCase() };
   }
@@ -310,6 +326,139 @@ export function revokeAllUserSessions(db: DatabaseSchema, userId: string): numbe
   const revoked = before - db.sessions.length;
   saveDb(db);
   return revoked;
+}
+
+export const SMS_OTP_TTL_MS = 5 * 60_000;
+export const SMS_RESEND_COOLDOWN_MS = 45_000;
+export const SMS_MAX_ATTEMPTS = 5;
+export const SMS_PROOF_TTL_MS = 15 * 60_000;
+
+export function getSmsResendWaitSeconds(
+  db: DatabaseSchema,
+  phoneDigits: string,
+  purpose: 'register' | 'login' | 'verify-phone',
+): number {
+  const now = Date.now();
+  const active = db.smsOtps.find(
+    (o) => o.phoneDigits === phoneDigits && o.purpose === purpose && o.expiresAt > now,
+  );
+  if (!active) return 0;
+  const remainingMs = active.lastSentAt + SMS_RESEND_COOLDOWN_MS - now;
+  return remainingMs > 0 ? Math.ceil(remainingMs / 1000) : 0;
+}
+
+export function saveSmsOtpChallenge(
+  db: DatabaseSchema,
+  phoneDigits: string,
+  purpose: 'register' | 'login' | 'verify-phone',
+  code: string,
+): StoredSmsOtp {
+  const now = Date.now();
+  const { salt, hash } = hashSecret(code);
+  const record: StoredSmsOtp = {
+    id: `otp-${now}-${crypto.randomBytes(4).toString('hex')}`,
+    phoneDigits,
+    purpose,
+    salt,
+    codeHash: hash,
+    expiresAt: now + SMS_OTP_TTL_MS,
+    lastSentAt: now,
+    attempts: 0,
+    maxAttempts: SMS_MAX_ATTEMPTS,
+  };
+  db.smsOtps = [
+    record,
+    ...db.smsOtps.filter(
+      (o) => o.expiresAt > now && !(o.phoneDigits === phoneDigits && o.purpose === purpose),
+    ),
+  ];
+  saveDb(db);
+  return record;
+}
+
+export function verifySmsOtpChallenge(
+  db: DatabaseSchema,
+  phoneDigits: string,
+  purpose: 'register' | 'login' | 'verify-phone',
+  code: string,
+): { ok: true } | { ok: false; reason: 'missing' | 'expired' | 'locked' | 'mismatch'; attemptsLeft: number } {
+  const now = Date.now();
+  db.smsOtps = db.smsOtps.filter((o) => o.expiresAt > now);
+  const idx = db.smsOtps.findIndex(
+    (o) => o.phoneDigits === phoneDigits && o.purpose === purpose,
+  );
+  if (idx === -1) {
+    return { ok: false, reason: 'missing', attemptsLeft: 0 };
+  }
+  const challenge = db.smsOtps[idx];
+  if (challenge.expiresAt <= now) {
+    db.smsOtps.splice(idx, 1);
+    saveDb(db);
+    return { ok: false, reason: 'expired', attemptsLeft: 0 };
+  }
+  if (challenge.attempts >= challenge.maxAttempts) {
+    db.smsOtps.splice(idx, 1);
+    saveDb(db);
+    return { ok: false, reason: 'locked', attemptsLeft: 0 };
+  }
+  const valid = verifySecretHash(code, challenge.salt, challenge.codeHash);
+  if (!valid) {
+    challenge.attempts += 1;
+    const attemptsLeft = Math.max(0, challenge.maxAttempts - challenge.attempts);
+    if (attemptsLeft === 0) {
+      db.smsOtps.splice(idx, 1);
+    }
+    saveDb(db);
+    return { ok: false, reason: attemptsLeft === 0 ? 'locked' : 'mismatch', attemptsLeft };
+  }
+  db.smsOtps.splice(idx, 1);
+  saveDb(db);
+  return { ok: true };
+}
+
+export function createSmsProofToken(
+  db: DatabaseSchema,
+  phoneDigits: string,
+  purpose: 'register' | 'login' | 'verify-phone',
+): string {
+  const now = Date.now();
+  const rawToken = crypto.randomBytes(32).toString('base64url');
+  const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+  db.smsProofs = [
+    {
+      tokenHash,
+      phoneDigits,
+      purpose,
+      expiresAt: now + SMS_PROOF_TTL_MS,
+    },
+    ...db.smsProofs.filter(
+      (p) => p.expiresAt > now && !(p.phoneDigits === phoneDigits && p.purpose === purpose),
+    ),
+  ];
+  saveDb(db);
+  return rawToken;
+}
+
+export function consumeSmsProofToken(
+  db: DatabaseSchema,
+  rawToken: string,
+  phoneDigits: string,
+  purpose: 'register' | 'login' | 'verify-phone',
+): boolean {
+  const now = Date.now();
+  db.smsProofs = db.smsProofs.filter((p) => p.expiresAt > now);
+  if (!rawToken) return false;
+  const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+  const idx = db.smsProofs.findIndex(
+    (p) =>
+      timingSafeEqualString(p.tokenHash, tokenHash) &&
+      p.phoneDigits === phoneDigits &&
+      p.purpose === purpose,
+  );
+  if (idx === -1) return false;
+  db.smsProofs.splice(idx, 1);
+  saveDb(db);
+  return true;
 }
 
 export function slugifyServer(input: string): string {

@@ -41,8 +41,9 @@ interface SettingsViewProps {
   userName: string;
   userAccountType: 'Persona' | 'Comercio';
   userPhone: string;
+  phoneVerified?: boolean;
   userEmail?: string;
-  myBusiness: Business;
+  myBusiness: Business | null;
   securityNotices: SecurityNotice[];
   onOpenAuth: () => void;
   onUpdateProductPrice: (businessId: string, productId: string, newPrice: number) => void;
@@ -87,6 +88,7 @@ export function SettingsView({
   userName,
   userAccountType,
   userPhone,
+  phoneVerified = false,
   userEmail,
   myBusiness,
   securityNotices,
@@ -145,13 +147,14 @@ export function SettingsView({
   const MAX_PRODUCT_PHOTOS = 8;
 
   const bulkPreview = parseBulkProducts(bulkText);
-  const editingGalleryProduct = editingGalleryProductId
-    ? myBusiness.products.find((p) => p.id === editingGalleryProductId) ?? null
-    : null;
+  const editingGalleryProduct =
+    editingGalleryProductId && myBusiness
+      ? myBusiness.products.find((p) => p.id === editingGalleryProductId) ?? null
+      : null;
 
   const handleAddProductSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newProdName.trim()) return;
+    if (!myBusiness || !newProdName.trim()) return;
     const sizes = newProdSizes
       .split(',')
       .map((s) => s.trim())
@@ -215,7 +218,7 @@ export function SettingsView({
     setIsCompressingPhotos(true);
     try {
       const compressed = await compressImageFiles(files, remaining);
-      if (compressed.length > 0) {
+      if (compressed.length > 0 && myBusiness) {
         onUpdateProductImages(
           myBusiness.id,
           productId,
@@ -238,7 +241,7 @@ export function SettingsView({
 
   const handleAddServiceSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newSrvName.trim()) return;
+    if (!myBusiness || !newSrvName.trim()) return;
     onAddService(myBusiness.id, {
       name: newSrvName.trim(),
       description: newSrvDesc.trim() || 'Servicio disponible para reservar o consultar.',
@@ -253,8 +256,8 @@ export function SettingsView({
   };
 
   // Alias change re-auth state
-  const [pendingAlias, setPendingAlias] = useState(myBusiness.paymentMethods[0]?.alias || '');
-  const [pendingQrLabel, setPendingQrLabel] = useState(myBusiness.paymentMethods[0]?.qrLabel || '');
+  const [pendingAlias, setPendingAlias] = useState(myBusiness?.paymentMethods[0]?.alias || '');
+  const [pendingQrLabel, setPendingQrLabel] = useState(myBusiness?.paymentMethods[0]?.qrLabel || '');
   const [showReauthModal, setShowReauthModal] = useState(false);
 
   // Destacados calculator
@@ -297,7 +300,7 @@ export function SettingsView({
   };
 
   const handleConfirmBulkImport = () => {
-    if (bulkPreview.rows.length === 0) return;
+    if (!myBusiness || bulkPreview.rows.length === 0) return;
     onImportCsvProducts(myBusiness.id, bulkPreview.rows);
     const sourceLabel = bulkFileName ? ` desde ${bulkFileName}` : ' desde texto pegado';
     setCsvFeedback(
@@ -309,6 +312,7 @@ export function SettingsView({
   };
 
   const handleConfirmReauth = () => {
+    if (!myBusiness) return;
     const pm = myBusiness.paymentMethods[0];
     if (!pm) return;
     onUpdatePaymentAlias(
@@ -388,7 +392,8 @@ export function SettingsView({
               </span>
             </div>
             <p className="text-xs text-[#6B6782] dark:text-[#9D98B5] tabular-nums">
-              {userPhone}{userEmail ? ` · ${userEmail}` : ''} · Passkey activa en dispositivo
+              {userPhone}{userEmail ? ` · ${userEmail}` : ''} ·{' '}
+              {phoneVerified ? 'Teléfono verificado por SMS' : 'Teléfono pendiente de SMS'}
             </p>
           </div>
         </div>
@@ -400,7 +405,7 @@ export function SettingsView({
             className="min-h-[42px] px-4 rounded-xl bg-[#F2EFFD] dark:bg-[#231D40] text-[#5B3DF5] dark:text-[#C4B5FD] text-xs font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
           >
             <Fingerprint className="w-4 h-4" aria-hidden="true" />
-            Ver registro y passkey
+            {phoneVerified ? 'SMS verificado' : 'Verificar teléfono por SMS'}
           </button>
 
           {(onChangePassword || onLogoutAll) && (
@@ -547,6 +552,20 @@ export function SettingsView({
         </section>
       )}
 
+      {!myBusiness ? (
+        <section className="p-6 rounded-2xl bg-white dark:bg-[#141320] border border-[#E6E4F0] dark:border-[#262338] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h3 className="font-display font-bold text-base text-[#141320] dark:text-white inline-flex items-center gap-2">
+              <Store className="w-4 h-4 text-[#5B3DF5] dark:text-[#C4B5FD]" aria-hidden="true" />
+              Sin comercio vinculado
+            </h3>
+            <p className="text-xs text-[#6B6782] dark:text-[#9D98B5] max-w-lg leading-relaxed">
+              La base de datos inició vacía y esta cuenta es de tipo <strong>{userAccountType}</strong>. Para administrar catálogo, servicios, cobros por alias/QR y verificación comercial, registrá una cuenta de tipo <strong>Comercio</strong>.
+            </p>
+          </div>
+        </section>
+      ) : (
+      <>
       {/* Shareable business link and counter QR */}
       <section className="p-5 rounded-2xl bg-white dark:bg-[#141320] border border-[#E6E4F0] dark:border-[#262338] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div className="space-y-1.5">
@@ -1971,6 +1990,8 @@ export function SettingsView({
             </div>
           </div>
         </div>
+      )}
+      </>
       )}
     </div>
   );

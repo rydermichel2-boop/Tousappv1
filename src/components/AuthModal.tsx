@@ -1,54 +1,101 @@
-import { useState } from 'react';
-import { CheckCircle2, Fingerprint, ShieldCheck, Smartphone, X } from 'lucide-react';
-import { AccountType } from '../types';
+import { useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Fingerprint,
+  RefreshCw,
+  ShieldCheck,
+  Smartphone,
+  X,
+} from 'lucide-react';
+import { api } from '../utils/api';
+import { isValidPhone } from '../utils/authValidation';
 
 interface AuthModalProps {
+  currentPhone: string;
+  phoneVerified: boolean;
   onClose: () => void;
-  onComplete: (profile: { name: string; accountType: AccountType; phone: string }) => void;
+  onVerified: (phone: string) => void;
 }
 
-export function AuthModal({ onClose, onComplete }: AuthModalProps) {
-  const [step, setStep] = useState<'datos' | 'sms' | 'passkey' | 'listo'>('datos');
-  const [name, setName] = useState('Mateo Álvarez');
-  const [phone, setPhone] = useState('+54 9 11 5520-1984');
-  const [email, setEmail] = useState('mateo@ejemplo.com.ar');
-  const [accountType, setAccountType] = useState<AccountType>('Comercio');
-  const [acceptedTerms, setAcceptedTerms] = useState(true);
-  const [smsCode, setSmsCode] = useState('');
-  const [attemptsLeft, setAttemptsLeft] = useState(3);
+export function AuthModal({
+  currentPhone,
+  phoneVerified,
+  onClose,
+  onVerified,
+}: AuthModalProps) {
+  const [step, setStep] = useState<'phone' | 'code' | 'done'>('phone');
+  const [phone, setPhone] = useState(currentPhone);
+  const [code, setCode] = useState('');
+  const [maskedPhone, setMaskedPhone] = useState('');
+  const [delivery, setDelivery] = useState<'twilio' | 'webhook' | 'preview' | null>(null);
+  const [previewCode, setPreviewCode] = useState<string | null>(null);
+  const [cooldown, setCooldown] = useState(0);
+  const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  const handleDataSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!name.trim() || !phone.trim() || !email.trim() || !acceptedTerms) {
-      setErrorMsg('Completá tus datos y aceptá los términos para seguir.');
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = setTimeout(() => setCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [cooldown]);
+
+  const sendCode = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!isValidPhone(phone)) {
+      setErrorMsg('Ingresá un número de teléfono válido (con código de área).');
       return;
     }
     setErrorMsg('');
-    setStep('sms');
+    setBusy(true);
+    try {
+      const res = await api.sendSmsCode(phone.trim(), 'verify-phone');
+      if (!res.ok) {
+        if (res.data.retryAfterSec) setCooldown(res.data.retryAfterSec);
+        setErrorMsg(res.data.error || 'No se pudo enviar el código SMS.');
+        return;
+      }
+      setMaskedPhone(res.data.maskedPhone || phone.trim());
+      setDelivery(res.data.delivery || null);
+      setPreviewCode(res.data.previewCode || null);
+      setCooldown(res.data.resendAfterSec || 45);
+      setAttemptsLeft(5);
+      setCode('');
+      setStep('code');
+    } catch {
+      setErrorMsg('No pudimos conectar con el servidor para enviar el SMS.');
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const handleVerifySms = (e: React.FormEvent) => {
+  const verifyCode = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (smsCode.trim().length === 6) {
-      setErrorMsg('');
-      setStep('passkey');
+    if (code.length !== 6) {
+      setErrorMsg('Ingresá los 6 dígitos del código SMS.');
       return;
     }
-    const next = Math.max(0, attemptsLeft - 1);
-    setAttemptsLeft(next);
-    setErrorMsg(
-      next > 0
-        ? `Ingresá 6 dígitos para la vista previa. Te quedan ${next} intento${next === 1 ? '' : 's'}.`
-        : 'Límite de intentos alcanzado. Esperá unos minutos para reenviar.',
-    );
-  };
-
-  const handlePasskey = () => {
-    setStep('listo');
-    setTimeout(() => {
-      onComplete({ name: name.trim(), accountType, phone: phone.trim() });
-    }, 900);
+    setErrorMsg('');
+    setBusy(true);
+    try {
+      const res = await api.verifySmsCode(phone.trim(), code, 'verify-phone');
+      if (!res.ok || !res.data.verified) {
+        if (typeof res.data.attemptsLeft === 'number') {
+          setAttemptsLeft(res.data.attemptsLeft);
+        }
+        setErrorMsg(res.data.error || 'Código incorrecto.');
+        return;
+      }
+      setStep('done');
+      setTimeout(() => {
+        onVerified(phone.trim());
+      }, 900);
+    } catch {
+      setErrorMsg('Error de conexión al validar el código.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -56,7 +103,7 @@ export function AuthModal({ onClose, onComplete }: AuthModalProps) {
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-[2px] p-0 sm:p-4 animate-fade-in"
       role="dialog"
       aria-modal="true"
-      aria-label="Registro y passkey"
+      aria-label="Verificación por SMS"
       onClick={onClose}
     >
       <div
@@ -66,107 +113,85 @@ export function AuthModal({ onClose, onComplete }: AuthModalProps) {
         <div className="px-5 py-4 border-b border-[#ECEAF4] dark:border-[#232033] flex items-center justify-between">
           <div>
             <h2 className="font-display text-lg font-bold text-[#141320] dark:text-white">
-              Registro y passkey
+              Verificación por SMS
             </h2>
             <p className="text-xs text-[#6B6782] dark:text-[#9D98B5]">
-              La huella o rostro nunca sale de tu teléfono
+              Código de 6 dígitos validado en el servidor
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-[#5A5670] dark:text-[#B4AFCB] hover:bg-[#F2F1F8] dark:hover:bg-[#1F1D2E] cursor-pointer"
-            aria-label="Cerrar registro"
+            aria-label="Cerrar verificación"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         <div className="flex-1 overflow-y-auto tous-scroll p-5">
-          {step === 'datos' && (
-            <form onSubmit={handleDataSubmit} className="space-y-4">
-              <div className="inline-flex w-full p-1 rounded-xl bg-[#F0EEF7] dark:bg-[#1C1A2A]">
-                {(['Persona', 'Comercio'] as AccountType[]).map((type) => (
-                  <button
-                    key={type}
-                    type="button"
-                    onClick={() => setAccountType(type)}
-                    className={`flex-1 min-h-[38px] rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
-                      accountType === type
-                        ? 'bg-white dark:bg-[#2A263D] text-[#141320] dark:text-white shadow-sm'
-                        : 'text-[#5A5670] dark:text-[#A6A1BF]'
-                    }`}
-                  >
-                    Cuenta {type}
-                  </button>
-                ))}
-              </div>
+          {step === 'phone' && (
+            <form onSubmit={sendCode} className="space-y-4">
+              {phoneVerified && (
+                <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>Tu número actual ya está verificado por SMS. Podés volver a validarlo o cambiarlo.</span>
+                </div>
+              )}
 
               <label className="block space-y-1">
                 <span className="text-xs font-medium text-[#45415E] dark:text-[#CFCBE0]">
-                  Nombre completo
-                </span>
-                <input
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F6F5FB] dark:bg-[#1B1929] border border-[#E2DFEE] dark:border-[#2C2842] text-sm outline-none focus:border-[#5B3DF5]"
-                />
-              </label>
-
-              <label className="block space-y-1">
-                <span className="text-xs font-medium text-[#45415E] dark:text-[#CFCBE0]">
-                  Celular
+                  Número de celular (con código de país/área)
                 </span>
                 <input
                   type="tel"
+                  autoComplete="tel"
                   value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F6F5FB] dark:bg-[#1B1929] border border-[#E2DFEE] dark:border-[#2C2842] text-sm tabular-nums outline-none focus:border-[#5B3DF5]"
+                  onChange={(e) => {
+                    setPhone(e.target.value);
+                    setErrorMsg('');
+                  }}
+                  placeholder="+54 9 11 1234-5678"
+                  className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#F6F5FB] dark:bg-[#1B1929] border border-[#E2DFEE] dark:border-[#2C2842] text-sm tabular-nums outline-none focus:border-[#5B3DF5]"
                 />
               </label>
 
-              <label className="block space-y-1">
-                <span className="text-xs font-medium text-[#45415E] dark:text-[#CFCBE0]">
-                  Correo electrónico
-                </span>
-                <input
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F6F5FB] dark:bg-[#1B1929] border border-[#E2DFEE] dark:border-[#2C2842] text-sm outline-none focus:border-[#5B3DF5]"
-                />
-              </label>
-
-              <label className="flex items-start gap-2.5 text-xs text-[#4F4B66] dark:text-[#BEB9D4] cursor-pointer pt-1">
-                <input
-                  type="checkbox"
-                  checked={acceptedTerms}
-                  onChange={(e) => setAcceptedTerms(e.target.checked)}
-                  className="mt-0.5 accent-[#5B3DF5]"
-                />
+              <div className="p-3 rounded-xl bg-[#F2EFFD] dark:bg-[#201A3B] text-xs text-[#3C2F80] dark:text-[#D5CEFB] flex items-start gap-2">
+                <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>
-                  Acepto los términos, política de privacidad y el tratamiento de datos según la Ley 25.326.
+                  El código se genera de forma aleatoria, vence en 5 minutos y se almacena cifrado en el servidor.
                 </span>
-              </label>
+              </div>
 
-              {errorMsg && <p className="text-xs text-[#D91A5B]">{errorMsg}</p>}
+              {errorMsg && (
+                <p role="alert" className="text-xs text-[#D91A5B] dark:text-[#FB7185] flex items-start gap-1.5">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{errorMsg}</span>
+                </p>
+              )}
 
               <button
                 type="submit"
-                className="w-full min-h-[48px] rounded-2xl tous-btn-pink text-sm font-bold cursor-pointer"
+                disabled={busy}
+                className="w-full min-h-[48px] rounded-2xl tous-btn-pink text-sm font-bold cursor-pointer disabled:opacity-60"
               >
-                Continuar con código SMS
+                {busy ? 'Enviando código…' : 'Enviar código SMS de 6 dígitos'}
               </button>
             </form>
           )}
 
-          {step === 'sms' && (
-            <form onSubmit={handleVerifySms} className="space-y-4">
+          {step === 'code' && (
+            <form onSubmit={verifyCode} className="space-y-4">
               <div className="p-4 rounded-2xl bg-[#F4F3FA] dark:bg-[#1B1929] flex items-start gap-3">
                 <Smartphone className="w-5 h-5 text-[#5B3DF5] dark:text-[#C4B5FD] shrink-0 mt-0.5" />
                 <div className="text-xs text-[#4F4B66] dark:text-[#CFCBE0] leading-relaxed">
-                  Simulación de validación SMS para <strong>{phone}</strong>. Ingresá cualquier código de 6 dígitos (ej. <span className="font-mono">123456</span>). Límite de intentos activo.
+                  Enviamos un código de 6 dígitos al número terminado en <strong className="font-mono">{maskedPhone}</strong>.
+                  {delivery === 'preview' && previewCode && (
+                    <span className="block mt-2 px-2.5 py-1.5 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 font-medium">
+                      Modo vista previa (sin Twilio): tu código temporal es{' '}
+                      <strong className="font-mono tracking-widest">{previewCode}</strong>
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -177,65 +202,72 @@ export function AuthModal({ onClose, onComplete }: AuthModalProps) {
                 <input
                   type="text"
                   inputMode="numeric"
+                  autoComplete="one-time-code"
                   maxLength={6}
-                  value={smsCode}
-                  onChange={(e) => setSmsCode(e.target.value.replace(/\D/g, ''))}
-                  placeholder="123456"
-                  className="w-full min-h-[48px] px-4 rounded-xl bg-[#F6F5FB] dark:bg-[#1B1929] border border-[#E2DFEE] dark:border-[#2C2842] text-center font-mono text-xl tracking-[0.35em] outline-none focus:border-[#5B3DF5]"
+                  value={code}
+                  onChange={(e) => {
+                    setCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                    setErrorMsg('');
+                  }}
+                  placeholder="000000"
+                  className="w-full min-h-[50px] px-4 rounded-xl bg-[#F6F5FB] dark:bg-[#1B1929] border border-[#E2DFEE] dark:border-[#2C2842] text-center font-mono text-2xl tracking-[0.35em] outline-none focus:border-[#5B3DF5]"
                 />
               </label>
 
-              <p className="text-xs text-[#6B6782] dark:text-[#9D98B5] tabular-nums">
-                Intentos disponibles: {attemptsLeft} de 3
-              </p>
+              <div className="flex items-center justify-between text-xs text-[#6B6782] dark:text-[#9D98B5]">
+                <span className="tabular-nums">
+                  {attemptsLeft !== null ? `Intentos: ${attemptsLeft} restantes` : 'Válido por 5 min'}
+                </span>
+                <button
+                  type="button"
+                  disabled={cooldown > 0 || busy}
+                  onClick={() => sendCode()}
+                  className="inline-flex items-center gap-1 font-semibold text-[#5B3DF5] dark:text-[#C4B5FD] disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  {cooldown > 0 ? `Reenviar en ${cooldown}s` : 'Reenviar SMS'}
+                </button>
+              </div>
 
-              {errorMsg && <p className="text-xs text-[#D91A5B]">{errorMsg}</p>}
+              {errorMsg && (
+                <p role="alert" className="text-xs text-[#D91A5B] dark:text-[#FB7185] flex items-start gap-1.5">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{errorMsg}</span>
+                </p>
+              )}
 
-              <button
-                type="submit"
-                disabled={attemptsLeft === 0}
-                className="w-full min-h-[48px] rounded-2xl tous-btn-pink text-sm font-bold disabled:opacity-40 cursor-pointer"
-              >
-                Validar código
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStep('phone');
+                    setErrorMsg('');
+                  }}
+                  className="min-h-[46px] px-4 rounded-xl bg-[#F2F1F8] dark:bg-[#1F1D2E] text-xs font-semibold cursor-pointer"
+                >
+                  Cambiar
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy || code.length !== 6 || attemptsLeft === 0}
+                  className="flex-1 min-h-[46px] rounded-2xl tous-btn-pink text-sm font-bold disabled:opacity-40 cursor-pointer"
+                >
+                  {busy ? 'Validando…' : 'Confirmar código'}
+                </button>
+              </div>
             </form>
           )}
 
-          {step === 'passkey' && (
-            <div className="py-4 text-center space-y-4">
-              <div className="w-16 h-16 rounded-3xl tous-gradient mx-auto flex items-center justify-center text-white shadow-lg shadow-[#5B3DF5]/25">
-                <Fingerprint className="w-8 h-8" aria-hidden="true" />
-              </div>
-              <div className="space-y-1">
-                <h3 className="font-display text-lg font-bold text-[#141320] dark:text-white">
-                  Activá tu passkey
-                </h3>
-                <p className="text-xs text-[#6B6782] dark:text-[#9D98B5] max-w-xs mx-auto leading-relaxed">
-                  Tu llave criptográfica se guarda en el Keystore o Keychain del dispositivo. La biometría nunca sale de tu teléfono.
-                </p>
-              </div>
-              <div className="p-3 rounded-xl bg-[#F2EFFD] dark:bg-[#201A3B] text-xs text-[#3C2F80] dark:text-[#D5CEFB] inline-flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 shrink-0" />
-                Claves locales preparadas para E2EE
-              </div>
-              <button
-                type="button"
-                onClick={handlePasskey}
-                className="w-full min-h-[48px] rounded-2xl tous-btn-pink text-sm font-bold cursor-pointer"
-              >
-                Confirmar con passkey
-              </button>
-            </div>
-          )}
-
-          {step === 'listo' && (
+          {step === 'done' && (
             <div className="py-8 text-center space-y-3">
-              <CheckCircle2 className="w-12 h-12 text-[#059669] mx-auto" />
+              <div className="w-14 h-14 rounded-2xl bg-emerald-100 dark:bg-emerald-950/60 mx-auto flex items-center justify-center text-emerald-600 dark:text-emerald-400">
+                <Fingerprint className="w-7 h-7" />
+              </div>
               <h3 className="font-display text-lg font-bold text-[#141320] dark:text-white">
-                ¡Cuenta lista, {name.split(' ')[0]}!
+                ¡Teléfono verificado!
               </h3>
               <p className="text-xs text-[#6B6782] dark:text-[#9D98B5]">
-                Entrando como {accountType}...
+                Tu número {phone} quedó confirmado con SMS de 6 dígitos.
               </p>
             </div>
           )}

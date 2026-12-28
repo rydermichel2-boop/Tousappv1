@@ -15,11 +15,28 @@ export const registerBusinessSchema = z.object({
   slug: z.string().trim().min(1).max(80),
 });
 
+export const smsPurposeSchema = z.enum(['register', 'login', 'verify-phone']);
+
+export const smsSendSchema = z.object({
+  phone: z.string().trim().min(6, 'Ingresá un número de teléfono válido.').max(30),
+  purpose: smsPurposeSchema.default('register'),
+});
+
+export const smsVerifySchema = z.object({
+  phone: z.string().trim().min(6, 'Ingresá un número de teléfono válido.').max(30),
+  code: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, 'Ingresá el código SMS de 6 dígitos.'),
+  purpose: smsPurposeSchema.default('register'),
+});
+
 export const registerSchema = z.object({
   name: z.string().trim().min(2, 'Ingresá tu nombre completo.').max(100),
   phone: z.string().trim().min(6, 'Ingresá un número de teléfono válido.').max(30),
   email: z.string().trim().email('Ingresá un correo electrónico válido.').max(160),
   password: z.string().min(8, 'Elegí una contraseña de al menos 8 caracteres.').max(256),
+  smsProofToken: z.string().trim().min(16, 'Verificá tu teléfono por SMS antes de crear la cuenta.').max(200),
   accountType: z.enum(['Persona', 'Comercio']).optional().default('Persona'),
   businessData: registerBusinessSchema.optional(),
 });

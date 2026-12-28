@@ -37,10 +37,6 @@ import {
   VerificationStatus,
 } from './types';
 import {
-  INITIAL_ACTIVITY,
-  INITIAL_BUSINESSES,
-  INITIAL_CHATS,
-  INITIAL_CONTACTS,
   PLANS,
   formatARS,
   normalizeText,
@@ -48,11 +44,6 @@ import {
 import {
   ADMIN_OPERATOR_EMAIL,
   INITIAL_ADMIN_SETTINGS,
-  INITIAL_AUDIT_LOG,
-  INITIAL_BILLING_RECORDS,
-  INITIAL_BUSINESS_PLANS,
-  INITIAL_MODERATION_REPORTS,
-  INITIAL_VERIFICATION_REQUESTS,
 } from './data/adminMockData';
 import { ChatsView } from './components/ChatsView';
 import { ContactsView } from './components/ContactsView';
@@ -93,34 +84,28 @@ export default function App() {
   });
 
   const [activeTab, setActiveTab] = useState<TabId>('chats');
-  const [businesses, setBusinesses] = useState<Business[]>(INITIAL_BUSINESSES);
-  const [chats, setChats] = useState<ChatThread[]>(INITIAL_CHATS);
-  const [activeChatId, setActiveChatId] = useState<string | null>(INITIAL_CHATS[0].id);
-  const [contacts, setContacts] = useState<Contact[]>(INITIAL_CONTACTS);
+  const [businesses, setBusinesses] = useState<Business[]>([]);
+  const [chats, setChats] = useState<ChatThread[]>([]);
+  const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const [contacts, setContacts] = useState<Contact[]>([]);
   const [contactsSynced, setContactsSynced] = useState(true);
-  const [favorites, setFavorites] = useState<string[]>(['biz-fuego-grano', 'biz-navaja-norte']);
+  const [favorites, setFavorites] = useState<string[]>([]);
   const [cart, setCart] = useState<CartItem[]>([]);
-  const [activity, setActivity] = useState<ActivityItem[]>(INITIAL_ACTIVITY);
+  const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [offlineMode, setOfflineMode] = useState(false);
 
-  // User profile & session state (no pre-seeded PII before auth)
+  // User profile & session state (empty database by default)
   const [registeredUsers, setRegisteredUsers] = useState<RegisteredUserAccount[]>([]);
   const [isUserAuthenticated, setIsUserAuthenticated] = useState(false);
   const [serverHydrated, setServerHydrated] = useState(false);
-  const [userName, setUserName] = useState('Mateo Álvarez');
-  const [userAccountType, setUserAccountType] = useState<AccountType>('Comercio');
-  const [userPhone, setUserPhone] = useState('+54 9 11 5520-1984');
-  const [userEmail, setUserEmail] = useState('mateo@ejemplo.com.ar');
-  const [myBusinessId, setMyBusinessId] = useState<string>(INITIAL_BUSINESSES[0].id);
+  const [userName, setUserName] = useState('');
+  const [userAccountType, setUserAccountType] = useState<AccountType>('Persona');
+  const [userPhone, setUserPhone] = useState('');
+  const [phoneVerified, setPhoneVerified] = useState(false);
+  const [userEmail, setUserEmail] = useState('');
+  const [myBusinessId, setMyBusinessId] = useState<string>('');
   const [verificationSent, setVerificationSent] = useState(false);
-  const [securityNotices, setSecurityNotices] = useState<SecurityNotice[]>([
-    {
-      id: 'sec-1',
-      timestamp: '20 dic · 10:15',
-      title: 'Alias verificado',
-      detail: 'Se validó con passkey la configuración inicial de fuegoygrano.cafe.',
-    },
-  ]);
+  const [securityNotices, setSecurityNotices] = useState<SecurityNotice[]>([]);
 
   // Overlays
   const [openBusinessId, setOpenBusinessId] = useState<string | null>(null);
@@ -152,19 +137,11 @@ export default function App() {
   });
   const [adminAuthenticated, setAdminAuthenticated] = useState(false);
   const [suspendedBusinessIds, setSuspendedBusinessIds] = useState<string[]>([]);
-  const [businessPlans, setBusinessPlans] = useState<Record<string, BusinessPlanId>>(
-    INITIAL_BUSINESS_PLANS,
-  );
-  const [verificationRequests, setVerificationRequests] = useState<VerificationRequest[]>(
-    INITIAL_VERIFICATION_REQUESTS,
-  );
-  const [moderationReports, setModerationReports] = useState<ModerationReport[]>(
-    INITIAL_MODERATION_REPORTS,
-  );
-  const [billingRecords, setBillingRecords] = useState<PlanBillingRecord[]>(
-    INITIAL_BILLING_RECORDS,
-  );
-  const [adminAuditLog, setAdminAuditLog] = useState<AdminAuditEntry[]>(INITIAL_AUDIT_LOG);
+  const [businessPlans, setBusinessPlans] = useState<Record<string, BusinessPlanId>>({});
+  const [verificationRequests, setVerificationRequests] = useState<VerificationRequest[]>([]);
+  const [moderationReports, setModerationReports] = useState<ModerationReport[]>([]);
+  const [billingRecords, setBillingRecords] = useState<PlanBillingRecord[]>([]);
+  const [adminAuditLog, setAdminAuditLog] = useState<AdminAuditEntry[]>([]);
   const [adminGlobalSettings, setAdminGlobalSettings] =
     useState<AdminGlobalSettings>(INITIAL_ADMIN_SETTINGS);
 
@@ -338,8 +315,8 @@ export default function App() {
     ? businesses.find((b) => b.id === paymentModal.businessId) ?? null
     : null;
 
-  const myBusiness =
-    businesses.find((b) => b.id === myBusinessId) ?? businesses[0];
+  const myBusiness: Business | null =
+    (myBusinessId ? businesses.find((b) => b.id === myBusinessId) : undefined) ?? null;
 
   const canReviewBusiness = (businessId: string) =>
     activity.some(
@@ -1547,9 +1524,10 @@ export default function App() {
     setUserToken(token);
     setUserName(account.name);
     setUserPhone(account.phone);
+    setPhoneVerified(Boolean(account.phoneVerified));
     setUserEmail(account.email);
     setUserAccountType(account.accountType);
-    if (account.businessId) setMyBusinessId(account.businessId);
+    setMyBusinessId(account.businessId || '');
     setRegisteredUsers([account]);
     setIsUserAuthenticated(true);
     api
@@ -1580,17 +1558,20 @@ export default function App() {
         setBusinesses((prev) => [srvBiz, ...prev]);
         setBusinessPlans((prev) => ({ ...prev, [srvBiz.id]: 'inicial' }));
         setMyBusinessId(srvBiz.id);
+      } else {
+        setMyBusinessId('');
       }
 
       setRegisteredUsers([srvUser]);
       setUserName(srvUser.name);
       setUserPhone(srvUser.phone);
+      setPhoneVerified(Boolean(srvUser.phoneVerified));
       setUserEmail(srvUser.email);
       setUserAccountType(srvUser.accountType);
       setIsUserAuthenticated(true);
       notify(
         srvBiz
-          ? `Cuenta creada y guardada: tousapp.com.ar/${srvBiz.slug}.`
+          ? `Cuenta verificada por SMS y guardada: tousapp.com.ar/${srvBiz.slug}.`
           : `¡Bienvenido/a a tousapp, ${srvUser.name.split(' ')[0]}!`,
       );
       return null;
@@ -1887,6 +1868,7 @@ export default function App() {
               userName={userName}
               userAccountType={userAccountType}
               userPhone={userPhone}
+              phoneVerified={phoneVerified}
               userEmail={userEmail}
               myBusiness={myBusiness}
               securityNotices={securityNotices}
@@ -1897,6 +1879,7 @@ export default function App() {
               onImportCsvProducts={handleImportCsvProducts}
               onUpdatePaymentAlias={handleUpdatePaymentAlias}
               onRequestPlan={(planName) => {
+                if (!myBusiness) return;
                 api
                   .requestBillingPlan({ businessId: myBusiness.id, planName })
                   .then((res) => {
@@ -1911,6 +1894,7 @@ export default function App() {
                 notify(`Solicitud de "${planName}" enviada al panel admin.`);
               }}
               onSubmitVerification={() => {
+                if (!myBusiness) return;
                 setVerificationSent(true);
                 api
                   .submitVerification({ businessId: myBusiness.id, ownerName: userName })
@@ -1933,7 +1917,7 @@ export default function App() {
               onUpdateAutoReply={(patch) => {
                 setAutoReplyConfig((prev) => {
                   const next = { ...prev, ...patch };
-                  if (patch.mode) {
+                  if (patch.mode && myBusiness) {
                     setChats((current) =>
                       current.map((c) =>
                         c.businessId === myBusiness.id
@@ -1954,6 +1938,7 @@ export default function App() {
                 });
               }}
               onTestAutoReplyInChat={() => {
+                if (!myBusiness) return;
                 handleOpenOrCreateChatForBusiness(myBusiness);
                 notify('Escribí "precio", "servicio" o "alias" para probar la respuesta automática.');
               }}
@@ -2059,13 +2044,14 @@ export default function App() {
 
       {authOpen && (
         <AuthModal
+          currentPhone={userPhone}
+          phoneVerified={phoneVerified}
           onClose={() => setAuthOpen(false)}
-          onComplete={(profile) => {
-            setUserName(profile.name);
-            setUserAccountType(profile.accountType);
-            setUserPhone(profile.phone);
+          onVerified={(verifiedPhone) => {
+            setUserPhone(verifiedPhone);
+            setPhoneVerified(true);
             setAuthOpen(false);
-            notify(`Sesión actualizada como ${profile.accountType}.`);
+            notify('Teléfono verificado con código SMS de 6 dígitos.');
           }}
         />
       )}

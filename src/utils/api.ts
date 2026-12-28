@@ -54,6 +54,48 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ identifier, password }) },
     ),
 
+  smsStatus: () =>
+    requestJson<{
+      enabled: boolean;
+      codeLength: number;
+      ttlSec: number;
+      resendCooldownSec: number;
+      provider: 'twilio' | 'webhook' | 'preview';
+      configured: boolean;
+      previewAvailable: boolean;
+    }>('/api/auth/sms/status', { method: 'GET' }),
+
+  sendSmsCode: (phone: string, purpose: 'register' | 'login' | 'verify-phone') =>
+    requestJson<{
+      ok?: boolean;
+      maskedPhone?: string;
+      expiresInSec?: number;
+      resendAfterSec?: number;
+      delivery?: 'twilio' | 'webhook' | 'preview';
+      previewCode?: string;
+      retryAfterSec?: number;
+      error?: string;
+    }>(
+      '/api/auth/sms/send',
+      { method: 'POST', body: JSON.stringify({ phone, purpose }) },
+      purpose === 'verify-phone' ? userTokenMem : null,
+    ),
+
+  verifySmsCode: (phone: string, code: string, purpose: 'register' | 'login' | 'verify-phone') =>
+    requestJson<{
+      ok?: boolean;
+      verified?: boolean;
+      smsProofToken?: string;
+      token?: string;
+      user?: Record<string, unknown>;
+      attemptsLeft?: number;
+      error?: string;
+    }>(
+      '/api/auth/sms/verify',
+      { method: 'POST', body: JSON.stringify({ phone, code, purpose }) },
+      purpose === 'verify-phone' ? userTokenMem : null,
+    ),
+
   login: (identifier: string, password: string) =>
     requestJson<{
       token?: string;

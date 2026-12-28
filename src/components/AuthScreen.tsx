@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -9,7 +9,9 @@ import {
   Lock,
   Mail,
   Moon,
+  RefreshCw,
   ShieldCheck,
+  Smartphone,
   Store,
   Sun,
 } from 'lucide-react';
@@ -29,6 +31,7 @@ export interface RegisteredUserAccount {
   id: string;
   name: string;
   phone: string;
+  phoneVerified?: boolean;
   email: string;
   accountType: AccountType;
   businessId?: string;
@@ -39,6 +42,7 @@ export interface RegisterSubmitPayload {
   phone: string;
   email: string;
   password: string;
+  smsProofToken: string;
   accountType: AccountType;
   businessData?: {
     businessName: string;
@@ -81,13 +85,25 @@ export function AuthScreen({
   onRegisterSuccess,
 }: AuthScreenProps) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
-  const [step, setStep] = useState<'form' | 'claim-password'>('form');
+  const [step, setStep] = useState<'form' | 'claim-password' | 'register-sms'>('form');
+  const [loginMethod, setLoginMethod] = useState<'password' | 'sms'>('password');
 
   // Login state
   const [loginIdentifier, setLoginIdentifier] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
+  const [loginSmsSent, setLoginSmsSent] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  // Shared 6-digit SMS OTP state
+  const [smsCode, setSmsCode] = useState('');
+  const [smsMaskedPhone, setSmsMaskedPhone] = useState('');
+  const [smsDelivery, setSmsDelivery] = useState<'twilio' | 'webhook' | 'preview' | null>(null);
+  const [smsPreviewCode, setSmsPreviewCode] = useState<string | null>(null);
+  const [smsCooldown, setSmsCooldown] = useState(0);
+  const [smsAttemptsLeft, setSmsAttemptsLeft] = useState<number | null>(null);
+  const [pendingRegisterPayload, setPendingRegisterPayload] =
+    useState<Omit<RegisterSubmitPayload, 'smsProofToken'> | null>(null);
 
   // Claim password state (legacy accounts without passwordHash)
   const [claimPassword, setClaimPassword] = useState('');
@@ -113,6 +129,12 @@ export function AuthScreen({
   const [acceptedTerms, setAcceptedTerms] = useState(true);
 
   const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    if (smsCooldown <= 0) return;
+    const t = setTimeout(() => setSmsCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [smsCooldown]);
 
   const businessValidation = useMemo(() => {
     if (mode !== 'register' || accountType !== 'Comercio' || !businessName.trim()) {
@@ -155,11 +177,73 @@ export function AuthScreen({
     }
   };
 
+  const handleSendLoginSms = async () => {
+    const raw = loginIdentifier.trim();
+    if (!isValidPhone(raw)) {
+      setErrorMsg('Ingresá un número de teléfono válido (mínimo 8 dígitos) para recibir el SMS.');
+      return;
+    }
+    setErrorMsg('');
+    setSubmitting(true);
+    try {
+      const res = await api.sendSmsCode(raw, 'login');
+      if (!res.ok) {
+        if (res.data.retryAfterSec) setSmsCooldown(res.data.retryAfterSec);
+        setErrorMsg(res.data.error || 'No se pudo enviar el código SMS.');
+        return;
+      }
+      setSmsMaskedPhone(res.data.maskedPhone || raw);
+      setSmsDelivery(res.data.delivery || null);
+      setSmsPreviewCode(res.data.previewCode || null);
+      setSmsCooldown(res.data.resendAfterSec || 45);
+      setSmsAttemptsLeft(5);
+      setSmsCode('');
+      setLoginSmsSent(true);
+    } catch {
+      setErrorMsg('No pudimos conectar con el servidor. Intentá en unos segundos.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const raw = loginIdentifier.trim();
     if (!raw) {
-      setErrorMsg('Ingresá tu número de teléfono o correo electrónico.');
+      setErrorMsg(
+        loginMethod === 'sms'
+          ? 'Ingresá tu número de teléfono.'
+          : 'Ingresá tu número de teléfono o correo electrónico.',
+      );
+      return;
+    }
+
+    if (loginMethod === 'sms') {
+      if (!loginSmsSent) {
+        await handleSendLoginSms();
+        return;
+      }
+      if (smsCode.length !== 6) {
+        setErrorMsg('Ingresá el código SMS de 6 dígitos.');
+        return;
+      }
+      setErrorMsg('');
+      setSubmitting(true);
+      try {
+        const res = await api.verifySmsCode(raw, smsCode, 'login');
+        if (!res.ok || !res.data.token || !res.data.user) {
+          if (typeof res.data.attemptsLeft === 'number') {
+            setSmsAttemptsLeft(res.data.attemptsLeft);
+          }
+          setErrorMsg(res.data.error || 'Código SMS inválido.');
+          return;
+        }
+        onLoginSuccess(res.data.user as unknown as RegisteredUserAccount, res.data.token);
+      } catch {
+        setErrorMsg('No pudimos conectar con el servidor. Intentá en unos segundos.');
+      } finally {
+        setSubmitting(false);
+      }
       return;
     }
 
@@ -176,7 +260,6 @@ export function AuthScreen({
     setErrorMsg('');
     setSubmitting(true);
     try {
-      // Check legacy accounts that don't have a password configured yet
       if (!loginPassword) {
         const statusRes = await api.accountStatus(raw);
         if (statusRes.ok && statusRes.data.needsPasswordSetup) {
@@ -274,7 +357,7 @@ export function AuthScreen({
       return;
     }
 
-    let payload: RegisterSubmitPayload;
+    let payload: Omit<RegisterSubmitPayload, 'smsProofToken'>;
     if (accountType === 'Comercio') {
       const bizCheck = validateBusinessName(
         businessName,
@@ -334,10 +417,78 @@ export function AuthScreen({
     setErrorMsg('');
     setSubmitting(true);
     try {
-      const maybeError = await onRegisterSuccess(payload);
+      const res = await api.sendSmsCode(payload.phone, 'register');
+      if (!res.ok) {
+        if (res.data.retryAfterSec) setSmsCooldown(res.data.retryAfterSec);
+        setErrorMsg(res.data.error || 'No se pudo enviar el código SMS.');
+        return;
+      }
+      setPendingRegisterPayload(payload);
+      setSmsMaskedPhone(res.data.maskedPhone || payload.phone);
+      setSmsDelivery(res.data.delivery || null);
+      setSmsPreviewCode(res.data.previewCode || null);
+      setSmsCooldown(res.data.resendAfterSec || 45);
+      setSmsAttemptsLeft(5);
+      setSmsCode('');
+      setStep('register-sms');
+    } catch {
+      setErrorMsg('No pudimos conectar con el servidor para enviar el SMS.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleResendRegisterSms = async () => {
+    if (!pendingRegisterPayload || smsCooldown > 0) return;
+    setErrorMsg('');
+    setSubmitting(true);
+    try {
+      const res = await api.sendSmsCode(pendingRegisterPayload.phone, 'register');
+      if (!res.ok) {
+        if (res.data.retryAfterSec) setSmsCooldown(res.data.retryAfterSec);
+        setErrorMsg(res.data.error || 'No se pudo reenviar el SMS.');
+        return;
+      }
+      setSmsMaskedPhone(res.data.maskedPhone || pendingRegisterPayload.phone);
+      setSmsDelivery(res.data.delivery || null);
+      setSmsPreviewCode(res.data.previewCode || null);
+      setSmsCooldown(res.data.resendAfterSec || 45);
+      setSmsAttemptsLeft(5);
+      setSmsCode('');
+    } catch {
+      setErrorMsg('Error de conexión al reenviar el SMS.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleVerifyRegisterSms = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingRegisterPayload) return;
+    if (smsCode.length !== 6) {
+      setErrorMsg('Ingresá el código SMS de 6 dígitos.');
+      return;
+    }
+    setErrorMsg('');
+    setSubmitting(true);
+    try {
+      const verifyRes = await api.verifySmsCode(pendingRegisterPayload.phone, smsCode, 'register');
+      if (!verifyRes.ok || !verifyRes.data.smsProofToken) {
+        if (typeof verifyRes.data.attemptsLeft === 'number') {
+          setSmsAttemptsLeft(verifyRes.data.attemptsLeft);
+        }
+        setErrorMsg(verifyRes.data.error || 'Código SMS incorrecto.');
+        return;
+      }
+      const maybeError = await onRegisterSuccess({
+        ...pendingRegisterPayload,
+        smsProofToken: verifyRes.data.smsProofToken,
+      });
       if (typeof maybeError === 'string' && maybeError) {
         setErrorMsg(maybeError);
       }
+    } catch {
+      setErrorMsg('Error de conexión al verificar el código.');
     } finally {
       setSubmitting(false);
     }
@@ -346,6 +497,9 @@ export function AuthScreen({
   const resetToForm = (nextMode: 'login' | 'register') => {
     setMode(nextMode);
     setStep('form');
+    setLoginSmsSent(false);
+    setSmsCode('');
+    setSmsPreviewCode(null);
     setErrorMsg('');
   };
 
@@ -449,63 +603,158 @@ export function AuthScreen({
 
                 {mode === 'login' ? (
                   <form onSubmit={handleLoginSubmit} className="space-y-4">
+                    <div className="grid grid-cols-2 p-1 rounded-xl bg-[#F6F5FB] dark:bg-[#1B1929]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLoginMethod('password');
+                          setLoginSmsSent(false);
+                          setErrorMsg('');
+                        }}
+                        className={`min-h-[36px] rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                          loginMethod === 'password'
+                            ? 'bg-[#5B3DF5] text-white'
+                            : 'text-[#5A5670] dark:text-[#A6A1BF]'
+                        }`}
+                      >
+                        Con contraseña
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLoginMethod('sms');
+                          setErrorMsg('');
+                        }}
+                        className={`min-h-[36px] rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                          loginMethod === 'sms'
+                            ? 'bg-[#5B3DF5] text-white'
+                            : 'text-[#5A5670] dark:text-[#A6A1BF]'
+                        }`}
+                      >
+                        Con código SMS
+                      </button>
+                    </div>
+
                     <label className="block space-y-1.5">
                       <span className="text-xs font-medium text-[#45415E] dark:text-[#CFCBE0]">
-                        Teléfono o correo electrónico
+                        {loginMethod === 'sms' ? 'Número de teléfono' : 'Teléfono o correo electrónico'}
                       </span>
                       <div className="relative">
-                        <Mail
-                          className="w-4 h-4 text-[#7D7894] absolute left-3.5 top-1/2 -translate-y-1/2"
-                          aria-hidden="true"
-                        />
+                        {loginMethod === 'sms' ? (
+                          <Smartphone
+                            className="w-4 h-4 text-[#7D7894] absolute left-3.5 top-1/2 -translate-y-1/2"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Mail
+                            className="w-4 h-4 text-[#7D7894] absolute left-3.5 top-1/2 -translate-y-1/2"
+                            aria-hidden="true"
+                          />
+                        )}
                         <input
-                          type="text"
-                          autoComplete="username"
+                          type={loginMethod === 'sms' ? 'tel' : 'text'}
+                          autoComplete={loginMethod === 'sms' ? 'tel' : 'username'}
                           value={loginIdentifier}
                           onChange={(e) => {
                             setLoginIdentifier(e.target.value);
+                            setLoginSmsSent(false);
                             setErrorMsg('');
                           }}
-                          placeholder="Ej. +54 9 11 5520-1984 o tu@correo.com.ar"
+                          placeholder={
+                            loginMethod === 'sms'
+                              ? 'Ej. +54 9 11 1234-5678'
+                              : 'Ej. +54 9 11 1234-5678 o tu@correo.com.ar'
+                          }
                           className="w-full min-h-[46px] pl-10 pr-3.5 rounded-xl bg-[#F6F5FB] dark:bg-[#1B1929] border border-[#E2DFEE] dark:border-[#2C2842] text-sm outline-none focus:border-[#5B3DF5]"
                         />
                       </div>
                     </label>
 
-                    <label className="block space-y-1.5">
-                      <span className="text-xs font-medium text-[#45415E] dark:text-[#CFCBE0]">
-                        Contraseña
-                      </span>
-                      <div className="relative">
-                        <Lock
-                          className="w-4 h-4 text-[#7D7894] absolute left-3.5 top-1/2 -translate-y-1/2"
-                          aria-hidden="true"
-                        />
-                        <input
-                          type={showLoginPassword ? 'text' : 'password'}
-                          autoComplete="current-password"
-                          value={loginPassword}
-                          onChange={(e) => {
-                            setLoginPassword(e.target.value);
-                            setErrorMsg('');
-                          }}
-                          placeholder="Tu contraseña"
-                          className="w-full min-h-[46px] pl-10 pr-11 rounded-xl bg-[#F6F5FB] dark:bg-[#1B1929] border border-[#E2DFEE] dark:border-[#2C2842] text-sm outline-none focus:border-[#5B3DF5]"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowLoginPassword((v) => !v)}
-                          className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-[#7D7894] hover:text-[#5B3DF5] cursor-pointer"
-                          aria-label={showLoginPassword ? 'Ocultar contraseña' : 'Ver contraseña'}
-                        >
-                          {showLoginPassword ? (
-                            <EyeOff className="w-4 h-4" />
-                          ) : (
-                            <Eye className="w-4 h-4" />
-                          )}
-                        </button>
-                      </div>
-                    </label>
+                    {loginMethod === 'password' ? (
+                      <label className="block space-y-1.5">
+                        <span className="text-xs font-medium text-[#45415E] dark:text-[#CFCBE0]">
+                          Contraseña
+                        </span>
+                        <div className="relative">
+                          <Lock
+                            className="w-4 h-4 text-[#7D7894] absolute left-3.5 top-1/2 -translate-y-1/2"
+                            aria-hidden="true"
+                          />
+                          <input
+                            type={showLoginPassword ? 'text' : 'password'}
+                            autoComplete="current-password"
+                            value={loginPassword}
+                            onChange={(e) => {
+                              setLoginPassword(e.target.value);
+                              setErrorMsg('');
+                            }}
+                            placeholder="Tu contraseña"
+                            className="w-full min-h-[46px] pl-10 pr-11 rounded-xl bg-[#F6F5FB] dark:bg-[#1B1929] border border-[#E2DFEE] dark:border-[#2C2842] text-sm outline-none focus:border-[#5B3DF5]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowLoginPassword((v) => !v)}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-[#7D7894] hover:text-[#5B3DF5] cursor-pointer"
+                            aria-label={showLoginPassword ? 'Ocultar contraseña' : 'Ver contraseña'}
+                          >
+                            {showLoginPassword ? (
+                              <EyeOff className="w-4 h-4" />
+                            ) : (
+                              <Eye className="w-4 h-4" />
+                            )}
+                          </button>
+                        </div>
+                      </label>
+                    ) : (
+                      loginSmsSent && (
+                        <div className="space-y-3">
+                          <div className="p-3 rounded-xl bg-[#F2EFFD] dark:bg-[#201A3B] text-xs text-[#3C2F80] dark:text-[#D5CEFB]">
+                            Enviamos un código de 6 dígitos al teléfono terminado en{' '}
+                            <strong className="font-mono">{smsMaskedPhone}</strong>.
+                            {smsDelivery === 'preview' && smsPreviewCode && (
+                              <span className="block mt-1.5 px-2 py-1 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 font-medium">
+                                Vista previa (sin Twilio): código{' '}
+                                <strong className="font-mono tracking-widest">{smsPreviewCode}</strong>
+                              </span>
+                            )}
+                          </div>
+                          <label className="block space-y-1">
+                            <span className="text-xs font-medium text-[#45415E] dark:text-[#CFCBE0]">
+                              Código SMS (6 dígitos)
+                            </span>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              autoComplete="one-time-code"
+                              maxLength={6}
+                              value={smsCode}
+                              onChange={(e) => {
+                                setSmsCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                                setErrorMsg('');
+                              }}
+                              placeholder="000000"
+                              className="w-full min-h-[50px] px-4 rounded-xl bg-[#F6F5FB] dark:bg-[#1B1929] border border-[#E2DFEE] dark:border-[#2C2842] text-center font-mono text-2xl tracking-[0.35em] outline-none focus:border-[#5B3DF5]"
+                            />
+                          </label>
+                          <div className="flex items-center justify-between text-xs text-[#6B6782] dark:text-[#9D98B5]">
+                            <span className="tabular-nums">
+                              {smsAttemptsLeft !== null
+                                ? `Intentos: ${smsAttemptsLeft} restantes`
+                                : 'Válido por 5 min'}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={smsCooldown > 0 || submitting}
+                              onClick={handleSendLoginSms}
+                              className="inline-flex items-center gap-1 font-semibold text-[#5B3DF5] dark:text-[#C4B5FD] disabled:opacity-50 cursor-pointer"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" />
+                              {smsCooldown > 0 ? `Reenviar en ${smsCooldown}s` : 'Reenviar'}
+                            </button>
+                          </div>
+                        </div>
+                      )
+                    )}
 
                     {errorMsg && (
                       <p role="alert" className="text-xs text-[#D91A5B] dark:text-[#FB7185] flex items-start gap-1.5">
@@ -516,16 +765,22 @@ export function AuthScreen({
 
                     <button
                       type="submit"
-                      disabled={submitting}
+                      disabled={submitting || (loginMethod === 'sms' && loginSmsSent && smsAttemptsLeft === 0)}
                       className="w-full min-h-[48px] rounded-2xl tous-btn-pink text-sm font-bold cursor-pointer disabled:opacity-60"
                     >
-                      {submitting ? 'Verificando…' : 'Iniciar sesión'}
+                      {submitting
+                        ? 'Verificando…'
+                        : loginMethod === 'sms'
+                          ? loginSmsSent
+                            ? 'Validar código y entrar'
+                            : 'Enviar código SMS'
+                          : 'Iniciar sesión'}
                     </button>
 
                     <div className="p-3 rounded-xl bg-[#F2EFFD] dark:bg-[#201A3B] text-[11px] text-[#3C2F80] dark:text-[#D5CEFB] flex items-start gap-2">
                       <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                       <span>
-                        ¿Tenés una cuenta anterior sin contraseña (ej. <span className="font-mono">mateo@ejemplo.com.ar</span>)? Escribí tu correo y tocá <strong>Iniciar sesión</strong> para crearla por única vez.
+                        La base de datos inicia vacía y cada registro nuevo verifica el número de teléfono con un <strong>código SMS de 6 dígitos</strong>.
                       </span>
                     </div>
                   </form>
@@ -819,7 +1074,7 @@ export function AuthScreen({
                       disabled={submitting}
                       className="w-full min-h-[48px] rounded-2xl tous-btn-pink text-sm font-bold cursor-pointer disabled:opacity-60"
                     >
-                      {submitting ? 'Creando cuenta…' : 'Crear cuenta segura'}
+                      {submitting ? 'Enviando SMS…' : 'Enviar código SMS de 6 dígitos'}
                     </button>
                   </form>
                 )}
@@ -912,6 +1167,94 @@ export function AuthScreen({
                     className="flex-1 min-h-[46px] rounded-2xl tous-btn-pink text-sm font-bold cursor-pointer disabled:opacity-60"
                   >
                     {submitting ? 'Guardando…' : 'Guardar y entrar'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {step === 'register-sms' && pendingRegisterPayload && (
+              <form onSubmit={handleVerifyRegisterSms} className="space-y-4">
+                <div className="space-y-1">
+                  <div className="w-12 h-12 rounded-2xl tous-gradient flex items-center justify-center text-white mb-2">
+                    <Smartphone className="w-6 h-6" aria-hidden="true" />
+                  </div>
+                  <h2 className="font-display text-xl font-bold text-[#141320] dark:text-white">
+                    Verificá tu teléfono por SMS
+                  </h2>
+                  <p className="text-xs text-[#6B6782] dark:text-[#9D98B5] leading-relaxed">
+                    Enviamos un código de 6 dígitos al número terminado en{' '}
+                    <strong className="font-mono">{smsMaskedPhone}</strong>. Vence en 5 minutos.
+                  </p>
+                </div>
+
+                {smsDelivery === 'preview' && smsPreviewCode && (
+                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-900 text-xs text-amber-900 dark:text-amber-200">
+                    Modo vista previa (sin proveedor Twilio configurado): tu código de verificación es{' '}
+                    <strong className="font-mono text-sm tracking-widest">{smsPreviewCode}</strong>
+                  </div>
+                )}
+
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-medium text-[#45415E] dark:text-[#CFCBE0]">
+                    Código SMS (6 dígitos)
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    autoFocus
+                    value={smsCode}
+                    onChange={(e) => {
+                      setSmsCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                      setErrorMsg('');
+                    }}
+                    placeholder="000000"
+                    className="w-full min-h-[52px] px-4 rounded-xl bg-[#F6F5FB] dark:bg-[#1B1929] border border-[#E2DFEE] dark:border-[#2C2842] text-center font-mono text-2xl tracking-[0.35em] outline-none focus:border-[#5B3DF5]"
+                  />
+                </label>
+
+                <div className="flex items-center justify-between text-xs text-[#6B6782] dark:text-[#9D98B5]">
+                  <span className="tabular-nums">
+                    {smsAttemptsLeft !== null
+                      ? `Intentos: ${smsAttemptsLeft} restantes`
+                      : 'Válido por 5 min'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={smsCooldown > 0 || submitting}
+                    onClick={handleResendRegisterSms}
+                    className="inline-flex items-center gap-1 font-semibold text-[#5B3DF5] dark:text-[#C4B5FD] disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    {smsCooldown > 0 ? `Reenviar en ${smsCooldown}s` : 'Reenviar código'}
+                  </button>
+                </div>
+
+                {errorMsg && (
+                  <p role="alert" className="text-xs text-[#D91A5B] dark:text-[#FB7185] flex items-start gap-1.5">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                    <span>{errorMsg}</span>
+                  </p>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStep('form');
+                      setErrorMsg('');
+                    }}
+                    className="min-h-[46px] px-4 rounded-xl bg-[#F2F1F8] dark:bg-[#1F1D2E] text-xs font-semibold cursor-pointer"
+                  >
+                    Editar datos
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={submitting || smsCode.length !== 6 || smsAttemptsLeft === 0}
+                    className="flex-1 min-h-[46px] rounded-2xl tous-btn-pink text-sm font-bold cursor-pointer disabled:opacity-40"
+                  >
+                    {submitting ? 'Verificando…' : 'Verificar y crear cuenta'}
                   </button>
                 </div>
               </form>
