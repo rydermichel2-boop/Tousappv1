@@ -1,0 +1,57 @@
+{
+  "expo": {
+    "name": "tousapp",
+    "slug": "tousapp",
+    "scheme": "tousapp",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "newArchEnabled": true,
+    "backgroundColor": "#5B3DF5",
+    "splash": {
+      "backgroundColor": "#5B3DF5",
+      "resizeMode": "contain"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "ar.com.tousapp.app",
+      "associatedDomains": ["applinks:tousapp.com.ar"],
+      "infoPlist": {
+        "NSPhotoLibraryUsageDescription": "tousapp necesita acceso a tus fotos para cargar imágenes de tus productos."
+      }
+    },
+    "android": {
+      "package": "ar.com.tousapp.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#5B3DF5"
+      },
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "https",
+              "host": "tousapp.com.ar",
+              "pathPrefix": "/"
+            }
+          ],
+          "category": ["BROWSABLE", "DEFAULT"]
+        }
+      ]
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Permite elegir varias fotos para publicar en tu catálogo de productos."
+        }
+      ]
+    ],
+    "extra": {
+      "domain": "tousapp.com.ar",
+      "apiUrl": "https://tousapp.com.ar"
+    }
+  }
+}

@@ -1,0 +1,104 @@
+services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: tousapp-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:-tousapp.com.ar}
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN:-admin.tousapp.com.ar}
+      ACME_EMAIL: ${ACME_EMAIL:-rydermichel@gmail.com}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      - tousapp_net
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: tousapp-web
+    restart: unless-stopped
+    expose:
+      - "3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      APP_DOMAIN: ${APP_DOMAIN:-tousapp.com.ar}
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN:-admin.tousapp.com.ar}
+      APP_URL: ${APP_URL:-https://tousapp.com.ar}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-rydermichel@gmail.com}
+      ADMIN_PASSCODE: ${ADMIN_PASSCODE:?Defini ADMIN_PASSCODE en .env antes de iniciar en produccion}
+      DATA_DIR: /app/data
+      DATABASE_URL: postgresql://${POSTGRES_USER:-tousapp}:${POSTGRES_PASSWORD:?Defini POSTGRES_PASSWORD en .env}@postgres:5432/${POSTGRES_DB:-tousapp}
+      REDIS_URL: redis://redis:6379
+      SESSION_SECRET: ${SESSION_SECRET:?Defini SESSION_SECRET en .env}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    volumes:
+      - tousapp_data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - tousapp_net
+
+  postgres:
+    image: postgis/postgis:16-3.4-alpine
+    container_name: tousapp-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-tousapp}
+      POSTGRES_USER: ${POSTGRES_USER:-tousapp}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defini POSTGRES_PASSWORD en .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/001-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tousapp} -d ${POSTGRES_DB:-tousapp}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - tousapp_net
+
+  redis:
+    image: redis:7-alpine
+    container_name: tousapp-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - tousapp_net
+
+volumes:
+  caddy_data:
+  caddy_config:
+  tousapp_data:
+  postgres_data:
+  redis_data:
+
+networks:
+  tousapp_net:
+    driver: bridge

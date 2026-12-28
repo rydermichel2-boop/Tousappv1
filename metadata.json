@@ -1,0 +1,6 @@
+{
+  "name": "tousapp",
+  "description": "App de mensajería para Argentina donde chateás, buscás comercios, pedís productos y reservás turnos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

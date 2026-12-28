@@ -1,0 +1,124 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+    --tous-violet-start: #5B3DF5;
+    --tous-violet-end: #A21CAF;
+    --tous-pink: #D91A5B;
+    --tous-pink-hover: #BA144C;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+.tous-gradient {
+  background: linear-gradient(125deg, var(--tous-violet-start) 0%, #7C2FE0 55%, var(--tous-violet-end) 100%);
+}
+
+.tous-gradient-subtle {
+  background: linear-gradient(135deg, rgba(91, 61, 245, 0.08) 0%, rgba(162, 28, 175, 0.08) 100%);
+}
+
+.dark .tous-gradient-subtle {
+  background: linear-gradient(135deg, rgba(91, 61, 245, 0.22) 0%, rgba(162, 28, 175, 0.18) 100%);
+}
+
+.tous-btn-pink {
+  background-color: var(--tous-pink);
+  color: #FFFFFF;
+  transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1), transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.tous-btn-pink:hover {
+  background-color: var(--tous-pink-hover);
+}
+
+.tous-btn-pink:active {
+  transform: scale(0.98);
+}
+
+.tous-text-gradient {
+  background: linear-gradient(120deg, var(--tous-violet-start), var(--tous-violet-end));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.pb-safe {
+  padding-bottom: max(0.35rem, env(safe-area-inset-bottom));
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Subtle custom scrollbars for split panes */
+.tous-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.tous-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.tous-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(120, 114, 150, 0.28);
+  border-radius: 9999px;
+}
+
+.dark .tous-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(170, 164, 200, 0.22);
+}
+
+@keyframes sheet-up {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-sheet-up {
+  animation: sheet-up 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-fade-in {
+  animation: fade-in 150ms ease-out;
+}
